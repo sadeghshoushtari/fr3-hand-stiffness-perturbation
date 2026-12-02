@@ -42,9 +42,8 @@
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
   },
   "LoadCell": {
-    "Type": "UDPClient",
-    "Params": [50800, "double"],
-    "DesiredRate": 1000,
+    "Type": "Gsv8Serial",
+    "Params": ["/dev/serial/by-id/usb-ME-Messsysteme_GmbH_GSV-8_Communication_21456055-if00"],
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
   },
   "Effort": {

@@ -20,6 +20,8 @@ Pipelines that use them: `mosaic/session_calibration.json` and `mosaic/session_r
 | `StiffnessFit.cs` | K = dF dx^T (dx dx^T)^-1, the bounded least-squares fit of `StiffnessModel.fit` and the 4-parameter fit of `HandModel.fit` |
 | `PerturbationCalibrationCore.cs` | trials, cycles, fit and model file of the calibration; no MOSAIC dependency |
 | `StiffnessProjection.cs`, `PerturbationCalibration.cs` | the MOSAIC blocks around them |
+| `Gsv8Reader.cs` | splits the GSV-8 load-cell amplifier's serial byte stream into frames (format of ME-Systeme's gsv86lib, MIT); no MOSAIC dependency |
+| `Gsv8Serial.cs` | MOSAIC block for the GSV-8 over USB on Linux or Windows, without the vendor DLL: Params [port]; publishes each frame (six-axis mode: Fx, Fy, Fz N, Mx, My, Mz Nm, 2 unused) at the amplifier's rate; sends only "start transmission", changes no amplifier setting |
 
 ## Model file
 
@@ -42,8 +44,8 @@ IMU posture.
 
 ## Install into MOSAIC (robot PC)
 
-1. Copy the seven `.cs` files above to `MOSAIC/MOSAIC/Models/Elastography/` (`HandModel.cs` is new since 2026-11-26;
-   replace the others).
+1. Copy the nine `.cs` files above (or `ln -sf` them, as on the robot PC; `Gsv8Reader.cs` and `Gsv8Serial.cs` are new since 2026-12-02) to `MOSAIC/MOSAIC/Models/Elastography/` (`HandModel.cs` is new since
+   2026-11-26; replace the others).
 2. In `MOSAIC/MOSAIC/Components/Factory/BlockFactory.cs`, in the `switch` of `Create`, next to the other entries:
    ```csharp
    "stiffnessprojection"
@@ -52,6 +54,9 @@ IMU posture.
    "perturbationcalibration"
        => (typeof(Models.Elastography.PerturbationCalibration),
            () => Models.Elastography.PerturbationCalibration.ConfigureInput(sp, m)),
+   "gsv8serial"
+       => (typeof(Models.Elastography.Gsv8Serial),
+           () => Models.Elastography.Gsv8Serial.ConfigureInput(sp, m)),
    ```
    (Older MOSAIC versions without the tuple form: `"stiffnessprojection" => Models.Elastography.StiffnessProjection.ConfigureInput(sp, m),`
    and the same for `perturbationcalibration`.) The blocks do not call `InitDumper`; the factory of the current
@@ -97,6 +102,8 @@ All run without the robot. On the development laptop the C# projects are built w
 - `test/lag/`: `dotnet run`: the lag input (conversion, vectors without a delay, calibration fit with the delay
   rising and falling with effort, model file, run: sigma, no wrap, held vector, commands), one pair read
   (`single`).
+- `test/gsv8/`: `dotnet run`: `Gsv8Reader` on a made-up GSV-8 byte stream (noise, answer frame, broken frame, int16
+  frame, random chunk sizes)
 - `test/arm/`: `python make_arm_reference.py <file>`, `dotnet run -- <file>`: `ArmModel` against `arm_model.py`
   (J, J_m and the hand Jacobian J6 to 1e-10, Hessians to 1e-6) at six postures, also through the quaternion
   posture.
