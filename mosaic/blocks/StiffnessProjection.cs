@@ -115,6 +115,8 @@ public sealed class StiffnessProjection : BaseBlock
         double n2 = Math.Sqrt(v[4] * v[4] + v[5] * v[5] + v[6] * v[6] + v[7] * v[7]);
         if (Math.Abs(n1 - 1) > 0.1 || Math.Abs(n2 - 1) > 0.1)
             return;  // not a valid orientation (IMU not running yet)
+        if (!ArmModel.CanRead(v[..4]) || !ArmModel.CanRead(v[4..8]))
+            return;  // an IMU lies too flat to read: keep the last posture
         _pendingPosture = ArmModel.FromQuaternions(v[..4], v[4..8], ArmModel.SessionTorso);
     }
 

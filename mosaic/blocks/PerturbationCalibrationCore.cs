@@ -218,6 +218,8 @@ public sealed class PerturbationCalibrationCore
         var v = q.Take(8).ToArray();
         if (Math.Abs(Norm4(v, 0) - 1) > 0.1 || Math.Abs(Norm4(v, 4) - 1) > 0.1)
             return;
+        if (!ArmModel.CanRead(v[..4]) || !ArmModel.CanRead(v[4..8]))
+            return;  // an IMU lies too flat to read: left out of the trial's mean posture
         // keep each quaternion in the hemisphere of the previous one so that the mean is meaningful
         if (_lastImu is not null)
             for (int s = 0; s < 8; s += 4)

@@ -162,9 +162,26 @@ public sealed class ArmModel
     /// quaternion alone: atan2(-up_y, -up_x), with up = the vertical in the IMU's axes.</summary>
     public static double BoneAngle(IReadOnlyList<double> q)
     {
-        double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-        double upX = 2 * (q[1] * q[3] - q[0] * q[2]) / n2, upY = 2 * (q[2] * q[3] + q[0] * q[1]) / n2;
+        var (upX, upY) = UpInBonePlane(q);
         return Math.Atan2(-upY, -upX);
+    }
+
+    /// <summary>Below this share of gravity in its bending plane an IMU lies too flat to read its angle (tilted more
+    /// than 70 deg out of the plane the elbow bends in, e.g. the arm rolled about its length with the elbow nearly
+    /// straight). The blocks then keep the last posture.</summary>
+    public const double FlatLimit = 0.34;
+
+    /// <summary>True if the IMU sees enough of gravity in its bending plane to give its angle.</summary>
+    public static bool CanRead(IReadOnlyList<double> q)
+    {
+        var (upX, upY) = UpInBonePlane(q);
+        return Math.Sqrt(upX * upX + upY * upY) >= FlatLimit;
+    }
+
+    private static (double X, double Y) UpInBonePlane(IReadOnlyList<double> q)
+    {
+        double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        return (2 * (q[1] * q[3] - q[0] * q[2]) / n2, 2 * (q[2] * q[3] + q[0] * q[1]) / n2);
     }
 
     // --- forward kinematics at local joint coordinates q around the posture ---

@@ -65,7 +65,7 @@ IMU posture.
 | Input | Content |
 |---|---|
 | features | index input `cossin` (model file `index.input`, default): 12 doubles of `esp32_robot_stiffness` ([8, 9] cos/sin of clip A = biceps, [10, 11] clip B = triceps; mounting of 11-17). Index input `lag` (since 2026-12-01): MOSAIC CrossCorrelation summaries [lag in samples, rate / lag, 0], one per pair (two joined by a Joiner); the delay is used as the phase it gives at `drive_hz`, 360 drive_hz lag / sample_rate_hz, window fixed at -180..180 deg; `index.features` holds one index per pair, -1 = not read |
-| IMU | 8 values: the quaternions (w, x, y, z) of the upper-arm and forearm IMUs as the nodes send them, each IMU strapped with its x axis along the bone towards the hand and its -y axis facing forward. Only the vertical in each IMU's axes is used: upper-arm angle and elbow angle in the plane facing the robot (no compass) |
+| IMU | 8 values: the quaternions (w, x, y, z) of the upper-arm and forearm IMUs as the nodes send them, each IMU strapped with its x axis along the bone towards the hand and its -y axis facing forward. Only the vertical in each IMU's axes is used: upper-arm angle and elbow angle in the plane facing the robot (no compass); while an IMU lies too flat to read (less than 34% of gravity in its bending plane) the last posture is kept |
 | Session | Trigger with `relaxed:0`, `tense:1`: start/stop capture sets the relaxed reference / the index direction |
 
 Output, 12 doubles: K_xx, K_yy, K_zz, K_xy, K_xz, K_yz (N/m, robot base frame; format 3: the translational block

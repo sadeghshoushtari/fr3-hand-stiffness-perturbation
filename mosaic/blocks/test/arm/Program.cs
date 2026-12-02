@@ -42,7 +42,11 @@ foreach (var c in root.GetProperty("cases").EnumerateArray())
     }
     index++;
 }
-return ok ? 0 : 1;
+// an IMU lying flat (gravity along its z axis) cannot be read; one at the session postures can
+bool flatOk = !ArmModel.CanRead(new[] { 1.0, 0, 0, 0 }) && ArmModel.CanRead(Quat(MatMul(ArmModel.SessionPosture(90, 90).UpperArm,
+    new double[,] { { 0, -1, 0 }, { -1, 0, 0 }, { 0, 0, -1 } })));
+Console.WriteLine("flat IMU detected: " + (flatOk ? "PASS" : "FAIL"));
+return ok && flatOk ? 0 : 1;
 
 // The IMU frames as strapped: x along the bone towards the hand (segment -y), -y facing forward (segment x), z = segment -z;
 // then each IMU gets its own compass heading (turn about vertical), which FromQuaternions must ignore.
