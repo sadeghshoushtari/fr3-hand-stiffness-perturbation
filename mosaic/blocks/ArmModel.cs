@@ -139,21 +139,32 @@ public sealed class ArmModel
             SessionTorso);
     }
 
-    /// <summary>Posture from the orientations of the upper-arm and forearm frames (unit quaternions w, x, y, z, robot
-    /// base frame, i.e. IMU orientations already aligned to the segment frames). Elbow angle = rotation of the forearm
-    /// frame relative to the upper-arm frame about its z axis.</summary>
+    /// <summary>Posture from the IMU quaternions (w, x, y, z) of the upper arm and forearm, as the IMU nodes send them.
+    /// Each IMU is strapped with its x axis along the bone towards the hand and its -y axis facing forward. Only the
+    /// direction of gravity in each IMU's own axes is used, so the compass heading does not matter. As in SessionPosture,
+    /// the arm moves in the plane facing the robot: the upper arm is raised forward by its bone angle, and the elbow
+    /// angle is the forearm's bone angle minus the upper arm's (any angle, also behind vertical).</summary>
     public static Posture FromQuaternions(IReadOnlyList<double> upperArm, IReadOnlyList<double> forearm, double[,] torso)
     {
-        var rUa = QuaternionToMatrix(upperArm);
-        var rFa = QuaternionToMatrix(forearm);
-        // relative rotation R = rUa^T rFa; about z: angle = atan2(R[1,0], R[0,0])
-        double r00 = 0, r10 = 0;
-        for (int k = 0; k < 3; k++)
+        double t = BoneAngle(upperArm);
+        double e = Math.IEEERemainder(BoneAngle(forearm) - t, 2 * Math.PI);
+        // the upper-arm frame of SessionPosture: x forward, y up along the bone, z to the operator's right (robot +y)
+        var r = new double[3, 3]
         {
-            r00 += rUa[k, 0] * rFa[k, 0];
-            r10 += rUa[k, 1] * rFa[k, 0];
-        }
-        return new Posture(rUa, Math.Atan2(r10, r00), new double[3], torso);
+            { -Math.Cos(t), Math.Sin(t), 0 },
+            { 0, 0, 1 },
+            { Math.Sin(t), Math.Cos(t), 0 },
+        };
+        return new Posture(r, e, new double[3], torso);
+    }
+
+    /// <summary>Angle (rad) of the IMU's x axis from straight down, positive towards forward (the IMU's -y side), from the
+    /// quaternion alone: atan2(-up_y, -up_x), with up = the vertical in the IMU's axes.</summary>
+    public static double BoneAngle(IReadOnlyList<double> q)
+    {
+        double n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        double upX = 2 * (q[1] * q[3] - q[0] * q[2]) / n2, upY = 2 * (q[2] * q[3] + q[0] * q[1]) / n2;
+        return Math.Atan2(-upY, -upX);
     }
 
     // --- forward kinematics at local joint coordinates q around the posture ---

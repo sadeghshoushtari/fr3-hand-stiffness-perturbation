@@ -21,8 +21,11 @@ namespace MOSAIC.Models.Elastography;
 ///   at the session posture or at the posture set by <see cref="SetPosture"/> (IMUs); index direction per pair.
 ///   "stiffness_projection/3": the hand model (<see cref="HandModel"/>): one drive d = mean sigma, 6x6 hand stiffness K6
 ///   at the handle centre, both commands from the projection; arm lengths, session posture and IMU posture as format 2.
-/// Per feature vector (esp32_robot_stiffness output, 12 doubles):
-///   phase of each pair = atan2(sin, cos); index "phase" = direction * (phase - relaxed) wrapped to
+/// Per feature vector, index input "cossin" (esp32_robot_stiffness output, 12 doubles) or "lag" (MOSAIC CrossCorrelation
+/// lag summaries [lag, rate / lag, 0], one per pair, joined by a Joiner when there are two; the sweep firmware of
+/// 2026-12-01): phase of each pair = atan2(sin, cos), or for "lag" the phase the delay gives at the reference frequency
+/// drive_hz, 360 drive_hz lag / sample_rate_hz (a pure delay; 1 sample = 3.95 deg at 45 Hz and 4100 samples/s; the
+/// delay never wraps, its window is fixed at -180..180 deg); index "phase" = direction * (phase - relaxed) wrapped to
 ///   [high - 360, high) deg, high = window_high_deg of the pair (270 when the file has none; <see cref="WrapIndexDeg"/>),
 ///   "speed2" =
 ///   (c / c_relaxed)^2 - 1 with c = 360 f d / lag, lag = (offset - phase) mod 360;
@@ -80,6 +83,12 @@ public sealed class StiffnessProjectionModel
     public sealed class IndexDefinition
     {
         public string Kind { get; set; } = "phase";
+        /// <summary>Feature layout: <see cref="InputCosSin"/> (Features[p] = cos, sin indices) or <see cref="InputLag"/>
+        /// (Features[p][0] = index of the pair's delay in samples, -1 = pair not read).</summary>
+        public string Input { get; set; } = InputCosSin;
+        /// <summary>Samples per second and channel of the board (lag input): the true rate, about 4100 with the sweep
+        /// firmware.</summary>
+        public double SampleRateHz { get; set; } = DefaultSampleRateHz;
         public double DriveHz { get; set; } = 45.0;
         public double SpacingM { get; set; } = 0.02;
         public double LagOffsetDeg { get; set; }
@@ -202,6 +211,8 @@ public sealed class StiffnessProjectionModel
             SigmaMax = idx.GetProperty("sigma_max").GetDouble(),
             SingleIndex = idx.GetProperty("single_index").ValueKind == JsonValueKind.String
                 ? idx.GetProperty("single_index").GetString() : null,
+            Input = idx.TryGetProperty("input", out var input) ? input.GetString() ?? InputCosSin : InputCosSin,
+            SampleRateHz = idx.TryGetProperty("sample_rate_hz", out var rate) ? rate.GetDouble() : DefaultSampleRateHz,
         };
         for (int p = 0; p < 2; p++)
         {
@@ -212,10 +223,13 @@ public sealed class StiffnessProjectionModel
             if (idx.TryGetProperty("window_high_deg", out var win) && win.ValueKind == JsonValueKind.Object)
                 Index.WindowHighDeg[p] = win.GetProperty(Pairs[p]).GetDouble();
             var f = idx.GetProperty("features").GetProperty(Pairs[p]);
-            Index.Features[p] = new[] { f[0].GetInt32(), f[1].GetInt32() };
+            Index.Features[p] = new[] { f[0].GetInt32(), f.GetArrayLength() > 1 ? f[1].GetInt32() : -1 };
         }
         if (Index.Kind != "phase" && Index.Kind != "speed2")
             throw new InvalidDataException($"unknown index kind '{Index.Kind}'");
+        CheckInput(Index.Input, Index.Kind, Index.SampleRateHz);
+        if (Index.Input == InputLag)
+            Index.WindowHighDeg = new[] { LagWindowHighDeg, LagWindowHighDeg };
         if (root.TryGetProperty("commands", out var cmds) && cmds.ValueKind == JsonValueKind.Object)
         {
             // Files written before the span mapping (calibration blocks before 2026-11-21) have no human_low/high and
@@ -351,15 +365,40 @@ public sealed class StiffnessProjectionModel
     {
         var phase = new double?[2];
         for (int p = 0; p < 2; p++)
-        {
-            int ci = Index.Features[p][0], si = Index.Features[p][1];
-            if (Math.Max(ci, si) >= features.Count)
-                continue;  // short vector: no phase
-            double c = features[ci], s = features[si];
-            if (c * c + s * s > 0.25)
-                phase[p] = Math.Atan2(s, c) * 180.0 / Math.PI;
-        }
+            phase[p] = PhaseOf(Index, p, features);
         return phase;
+    }
+
+    /// <summary>Phase (deg) of pair p in a feature vector, or null: cos/sin features without a usable phase, a delay
+    /// of 0 (CrossCorrelation found no usable peak) or a pair that is not read (index -1) or beyond a short vector.
+    /// Lag input: the phase the delay gives at the reference frequency, 360 DriveHz lag / SampleRateHz.</summary>
+    public static double? PhaseOf(IndexDefinition index, int p, IReadOnlyList<double> features)
+    {
+        var f = index.Features[p];
+        if (index.Input == InputLag)
+        {
+            int li = f[0];
+            if (li < 0 || li >= features.Count || !(features[li] > 0))
+                return null;
+            return 360.0 * index.DriveHz * features[li] / index.SampleRateHz;
+        }
+        int ci = f[0], si = f.Length > 1 ? f[1] : -1;
+        if (ci < 0 || si < 0 || Math.Max(ci, si) >= features.Count)
+            return null;  // short vector: no phase
+        double c = features[ci], s = features[si];
+        return c * c + s * s > 0.25 ? Math.Atan2(s, c) * 180.0 / Math.PI : null;
+    }
+
+    /// <summary>Checks an index input: cossin or lag; lag only with kind phase (speed2 reads a phase lag offset) and a
+    /// positive sample rate.</summary>
+    public static void CheckInput(string input, string kind, double sampleRateHz)
+    {
+        if (input != InputCosSin && input != InputLag)
+            throw new InvalidDataException($"unknown index input '{input}' (cossin or lag)");
+        if (input == InputLag && kind != "phase")
+            throw new InvalidDataException("index input lag needs index kind phase");
+        if (input == InputLag && !(sampleRateHz > 0))
+            throw new InvalidDataException("index input lag needs a positive sample_rate_hz");
     }
 
     /// <summary>sigma per pair (biceps, triceps), or null if a needed pair has no phase.</summary>
@@ -449,6 +488,13 @@ public sealed class StiffnessProjectionModel
 
     /// <summary>Minimum phase change (deg) between the relaxed and the tense capture that sets an index direction.</summary>
     public const double MinDirectionChangeDeg = 2.0;
+
+    /// <summary>Index inputs: cos/sin features of the lock-in firmware, or the CrossCorrelation delay in samples.</summary>
+    public const string InputCosSin = "cossin", InputLag = "lag";
+    public const double DefaultSampleRateHz = 4100.0;
+    /// <summary>Window high end of a lag input: -180..180 deg holds every delay of the 1..36 sample search (max 142 deg
+    /// at 45 Hz) without wrapping.</summary>
+    public const double LagWindowHighDeg = 180.0;
 
     /// <summary>Sets the relaxed reference phase of each pair that has one; returns what changed.</summary>
     public string SetRelaxed(double?[] meanPhaseDeg)
@@ -561,7 +607,8 @@ public sealed class StiffnessProjectionModel
         JsonObject PerPair(double[] v) => new() { [Pairs[0]] = v[0], [Pairs[1]] = v[1] };
         return new JsonObject
         {
-            ["kind"] = Index.Kind, ["drive_hz"] = Index.DriveHz, ["spacing_m"] = Index.SpacingM,
+            ["kind"] = Index.Kind, ["input"] = Index.Input, ["sample_rate_hz"] = Index.SampleRateHz,
+            ["drive_hz"] = Index.DriveHz, ["spacing_m"] = Index.SpacingM,
             ["lag_offset_deg"] = Index.LagOffsetDeg, ["single_index"] = Index.SingleIndex,
             ["scale"] = PerPair(Index.Scale), ["relaxed_phase_deg"] = PerPair(Index.RelaxedPhaseDeg),
             ["direction"] = PerPair(Index.Direction), ["window_high_deg"] = PerPair(Index.WindowHighDeg),

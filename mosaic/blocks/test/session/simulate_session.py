@@ -5,7 +5,7 @@ python simulate_session.py <scenario.json> calibration|run <out_dir> [<hand_file
 Plays the time windows of scenario.json (make_scenario.py) from its start:
   board   5 Hz, 12 doubles to 127.0.0.1:50500 (esp32_robot_stiffness features; pair phases of the window + 1.5 deg
           noise; [8, 9] biceps cos/sin, [10, 11] triceps)
-  IMU     50 Hz, 8 floats to 127.0.0.1:50700 (upper-arm and forearm quaternions of the window's posture)
+  IMU     50 Hz, upper-arm IMU to 127.0.0.1:11003, forearm IMU to 11042, 13 floats each (quaternion as the IMU nodes send it)
   hand    (calibration) the window's hand stiffness K_h (9 numbers, N/m) and rotational hand stiffness K_hr (9
           numbers, Nm/rad) written to <hand_file>, which the perturbation program built against the libfranka stub
           (test/robot_stub) reads
@@ -83,7 +83,9 @@ def main():
             feat_file.write(f"{t:.4f}," + ",".join(repr(x) for x in v) + "\n")
         if t - last["imu"] >= 0.02:
             last["imu"] = t
-            tx.sendto(struct.pack("<8f", *w["imu"]), (LOCAL, 50700))
+            q = w["imu"]  # as the IMU nodes: 13 floats (quaternion w, x, y, z, then acc, gyro, mag) per IMU
+            tx.sendto(struct.pack("<13f", *q[:4], *[0.0] * 9), (LOCAL, 11003))
+            tx.sendto(struct.pack("<13f", *q[4:], *[0.0] * 9), (LOCAL, 11042))
         for port, s in listeners.items():
             while True:
                 try:

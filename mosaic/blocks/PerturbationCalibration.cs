@@ -30,6 +30,10 @@ namespace MOSAIC.Models.Elastography;
 ///   posture:fixed;&lt;upper arm deg&gt;;&lt;elbow deg&gt; | posture:imu;&lt;upper arm deg&gt;;&lt;elbow deg&gt;
 ///       (imu: trial posture from the IMU input, the angles are the session posture written to the model file)
 ///   axes:xyz (Cartesian axes fitted), arm:0.30;0.27;0.07 (upper arm, forearm, hand in m), index:phase|speed2,
+///   input:cossin|lag (sensor input: cos/sin features of the lock-in firmware, or the delay in samples from MOSAIC
+///   CrossCorrelation blocks, used as the phase it gives at drive_hz), sample_rate_hz:4100 (lag input: true samples per
+///   second and channel), features:&lt;biceps&gt;;&lt;triceps&gt; (indices in the sensor vector, a pair's cos and sin
+///   separated by a comma; lag: one index per pair, -1 = pair not read; defaults 8,9;10,11 and 0;3),
 ///   drive_hz:45, spacing_m:0.02, lag_offset_deg:0, single:biceps|triceps, settle_s:0.4 (rest settling),
 ///   capture_settle_s:0.35 (hold settling), min_cycles:3, range_t:300;700 (N/m) and range_r:20;40 (Nm/rad) (slave
 ///   ranges of the translational and rotational commands: the operator's relaxed..max span is mapped onto them),
@@ -88,6 +92,14 @@ public sealed class PerturbationCalibration : BaseBlock
                 case "axes": opt.Axes = value.ToLowerInvariant(); break;
                 case "arm": opt.ArmLengths = v.Select(Num).ToArray(); break;
                 case "index": opt.IndexKind = value; break;
+                case "input": opt.IndexInput = value.ToLowerInvariant(); break;
+                case "sample_rate_hz": opt.SampleRateHz = Num(value); break;
+                case "features":
+                    opt.Features = v.Select(pair => pair.Split(',', StringSplitOptions.TrimEntries)
+                        .Select(i => (int)Num(i)).ToArray()).ToArray();
+                    if (opt.Features.Length != 2)
+                        throw new ArgumentException("[PerturbationCalibration] features needs <biceps>;<triceps>");
+                    break;
                 case "drive_hz": opt.DriveHz = Num(value); break;
                 case "spacing_m": opt.SpacingM = Num(value); break;
                 case "lag_offset_deg": opt.LagOffsetDeg = Num(value); break;

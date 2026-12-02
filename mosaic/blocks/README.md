@@ -64,8 +64,8 @@ IMU posture.
 
 | Input | Content |
 |---|---|
-| features | 12 doubles of `esp32_robot_stiffness` ([8, 9] cos/sin of clip A = biceps, [10, 11] clip B = triceps; mounting of 11-17) |
-| IMU | 8 values: unit quaternions (w, x, y, z) of upper arm and forearm in the robot base frame |
+| features | index input `cossin` (model file `index.input`, default): 12 doubles of `esp32_robot_stiffness` ([8, 9] cos/sin of clip A = biceps, [10, 11] clip B = triceps; mounting of 11-17). Index input `lag` (since 2026-12-01): MOSAIC CrossCorrelation summaries [lag in samples, rate / lag, 0], one per pair (two joined by a Joiner); the delay is used as the phase it gives at `drive_hz`, 360 drive_hz lag / sample_rate_hz, window fixed at -180..180 deg; `index.features` holds one index per pair, -1 = not read |
+| IMU | 8 values: the quaternions (w, x, y, z) of the upper-arm and forearm IMUs as the nodes send them, each IMU strapped with its x axis along the bone towards the hand and its -y axis facing forward. Only the vertical in each IMU's axes is used: upper-arm angle and elbow angle in the plane facing the robot (no compass) |
 | Session | Trigger with `relaxed:0`, `tense:1`: start/stop capture sets the relaxed reference / the index direction |
 
 Output, 12 doubles: K_xx, K_yy, K_zz, K_xy, K_xz, K_yz (N/m, robot base frame; format 3: the translational block
@@ -94,6 +94,9 @@ All run without the robot. On the development laptop the C# projects are built w
 - `test/`: `python make_reference.py <dir>`, then `dotnet run -- <dir> speed2 phase v2 window v3 v3vol`: the
   projection against `projection/mosaic_export.py` packet by packet (format 1 to 1e-12; formats 2 and 3, geometry
   evaluated in C# and in Python, to 1e-3).
+- `test/lag/`: `dotnet run`: the lag input (conversion, vectors without a delay, calibration fit with the delay
+  rising and falling with effort, model file, run: sigma, no wrap, held vector, commands), one pair read
+  (`single`).
 - `test/arm/`: `python make_arm_reference.py <file>`, `dotnet run -- <file>`: `ArmModel` against `arm_model.py`
   (J, J_m and the hand Jacobian J6 to 1e-10, Hessians to 1e-6) at six postures, also through the quaternion
   posture.

@@ -1,22 +1,44 @@
 {
-  "ESP32": {
+  "Board": {
     "Type": "UDPClient",
-    "Params": [50500, "double"],
-    "DesiredRate": 5,
+    "Params": [4210, "uint16"],
+    "DesiredRate": 50,
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
+  },
+  "ForearmDelay": {
+    "Type": "CrossCorrelation",
+    "Inputs": ["Board"],
+    "Params": ["Lags:1:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:1:0"],
+    "DesiredRate": 50
   },
   "Vibrator": {
     "Type": "CommandSender",
-    "Params": ["127.0.0.1", "50601"]
+    "Params": ["192.168.137.50", "50601"]
   },
-  "IMUControl": {
-    "Type": "CommandSender",
-    "Params": ["192.168.0.10", "5000"]
+  "IMU3Reading": {
+    "Type": "UDPClient",
+    "Params": [11003, "float"],
+    "DesiredRate": 100
+  },
+  "UpperArmQuat": {
+    "Type": "Projector",
+    "Inputs": ["IMU3Reading"],
+    "Params": ["0;1;2;3"]
+  },
+  "IMU42Reading": {
+    "Type": "UDPClient",
+    "Params": [11042, "float"],
+    "DesiredRate": 100
+  },
+  "ForearmQuat": {
+    "Type": "Projector",
+    "Inputs": ["IMU42Reading"],
+    "Params": ["0;1;2;3"]
   },
   "IMU": {
-    "Type": "UDPClient",
-    "Params": [50700, "float"],
-    "DesiredRate": 100,
+    "Type": "Joiner",
+    "Inputs": ["UpperArmQuat", "ForearmQuat"],
+    "Params": ["timerBlockName:UpperArmQuat"],
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
   },
   "Session": {
@@ -25,7 +47,7 @@
   },
   "Stiffness": {
     "Type": "StiffnessProjection",
-    "Inputs": ["ESP32", "IMU", "Session"],
+    "Inputs": ["ForearmDelay", "IMU", "Session"],
     "Params": ["/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/stiffness_projection.json", "imu:IMU", "session:Session"],
     "DesiredRate": 5,
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"

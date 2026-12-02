@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Checks the lag input (CrossCorrelation delay in samples) of StiffnessProjectionModel and
+       PerturbationCalibrationCore: conversion, calibration fit, model file, run, without MOSAIC. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../ArmModel.cs" />
+    <Compile Include="../../StiffnessProjectionModel.cs" />
+    <Compile Include="../../StiffnessFit.cs" />
+    <Compile Include="../../HandModel.cs" />
+    <Compile Include="../../PerturbationCalibrationCore.cs" />
+  </ItemGroup>
+</Project>

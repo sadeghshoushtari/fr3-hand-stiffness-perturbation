@@ -8,7 +8,7 @@
 #
 #   MOSAIC_DIR='C:\Users\Sadegh\mosaic-2.0' WORK='C:\Users\Sadegh\fr3_build\sess' ./run_session_test.sh
 #
-# The script copies the six block files into <MOSAIC_DIR>/MOSAIC/MOSAIC/Models/Elastography (the clone's BlockFactory
+# The script copies the block files (every .cs of mosaic/blocks) into <MOSAIC_DIR>/MOSAIC/MOSAIC/Models/Elastography (the clone's BlockFactory
 # must list stiffnessprojection and perturbationcalibration, see ../../README.md). Takes about 7 minutes.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,7 +23,7 @@ mkdir -p "$work/model" "$work/runner" "$work/sim"
 g++ -std=c++17 -O2 -Wall -Wextra "$blocks/../../perturbation.cpp" -I/usr/include/eigen3 -I"$blocks/test/robot_stub" \
   -o "$work/perturbation_stub" -pthread
 python3 "$here/make_scenario.py" "$work" "$WORK"
-cp "$blocks"/{ArmModel,StiffnessProjectionModel,StiffnessProjection,StiffnessFit,PerturbationCalibrationCore,PerturbationCalibration}.cs \
+cp "$blocks"/*.cs \
    "$mosaic/MOSAIC/MOSAIC/Models/Elastography/"
 cp "$blocks/test/replay/Program.cs" "$blocks/test/replay/MosaicPipelineRunner.csproj" "$work/runner/"
 cp "$here/simulate_session.py" "$here/run_pipeline_with_sim.py" "$here/udp_relay.py" "$work/sim/"

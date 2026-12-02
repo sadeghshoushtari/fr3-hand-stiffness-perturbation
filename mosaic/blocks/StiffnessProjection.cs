@@ -26,9 +26,9 @@ namespace MOSAIC.Models.Elastography;
 /// "imu:&lt;block&gt;" (default IMU), "session:&lt;block&gt;" (default Session). Every other input is the feature vector.
 /// Inputs:
 ///   features: Vector of the esp32_robot_stiffness output (12 doubles).
-///   IMU: Vector of 8 values, unit quaternions (w, x, y, z) of the upper-arm and the forearm frame in the robot base
-///     frame (sensor-to-segment alignment done upstream). Sets the posture (model formats 2 and 3); without it the
-///     session posture of the model file is used.
+///   IMU: Vector of 8 values, the quaternions (w, x, y, z) of the upper-arm IMU and the forearm IMU as the IMU nodes send
+///     them (see ArmModel.FromQuaternions). Sets the posture (model formats 2 and 3); without it the session posture
+///     of the model file is used.
 ///   Session: Trigger block with the actions "relaxed:0" and "tense:1". Start capture records the phases, stop
 ///     capture averages them: "relaxed" sets the relaxed reference of each pair, "tense" sets the direction of each
 ///     index (the sign of the phase change on contraction). The model file is saved after each (formats 2 and 3).

@@ -4,7 +4,9 @@ Two MOSAIC pipelines share one model file (`stiffness_projection.json`):
 
 - `session_calibration.json`: once per person (and after hardware changes). MOSAIC starts each trial of the
   perturbation program (12 fast steps of 15 mm), records sensors, robot, load cell and IMUs,
-  identifies the hand stiffness per trial and fits the model.
+  identifies the hand stiffness per trial and fits the model. Sensor input since 2026-12-01: the forearm delay
+  (`input:lag`, `features:-1;0`, `single:triceps`: only the forearm pair is read, in the second pair slot of the
+  code, which is still named triceps until the model is reworked for biceps + forearm).
   The fit writes the model file.
 - `session_run.json`: every teleoperation session. MOSAIC reads the sensors and IMUs, sets the session reference
   (relaxed phase and index direction of this mounting), computes the hand stiffness with the fitted model and sends
@@ -17,16 +19,18 @@ slave), which must never run at the same time.
 
 | Block | Type | Built-in | Role |
 |---|---|---|---|
-| ESP32 | UDPClient | yes | elastography features (12 doubles) from the USB bridge, port 50500 |
-| Vibrator | CommandSender | yes | vibrator on/off: Apply to device sends one text per data stream, ending in "on"/"off", to the USB bridge, port 50601; the last one (Magnetometer) decides, so All = on, None = off |
-| IMUControl | CommandSender | yes | starts/stops the lab's ESP IMU nodes (placeholder IP/port until the IMUs are available) |
-| IMU | UDPClient | yes | IMU quaternions, port 50700 (placeholder) |
+| Board | UDPClient | yes | the board's packets over Wi-Fi (sweep firmware since 2026-12-01), port 4210, `uint16`: 100 samples x [GPIO36, GPIO39, GPIO34, GPIO35] per packet, about 41 packets/s (4100 samples/s per channel); recorded raw |
+| ForearmDelay | CrossCorrelation | yes | the sensor reader, identical to the bench test (`Lags:1:36`, buffer 1000, windows LowPass 3, HighPass 70, MovMedian 5, `Channels:1:0` = far mic GPIO39 first): delay between the two mics of the forearm pair in samples, per packet |
+| Vibrator | CommandSender | yes | vibrator on/off on the board, 192.168.137.50:50601. OPEN: the firmware switches only on the exact words on/off/start/stop, the card sends texts such as `ALL1on`; until that is settled use `vib.py on/off` or the BOOT button |
+| IMU3Reading, IMU42Reading | UDPClient | yes | the two IMU nodes on the lab router (they stream by themselves): IMU 3 = upper arm, port 11003; IMU 42 = forearm, port 11042 (strapped near the elbow, on the back of the forearm along the ulna); 52-byte packets, 13 floats, the first four the quaternion w, x, y, z |
+| UpperArmQuat, ForearmQuat | Projector | yes | `0;1;2;3`: the quaternion of each IMU |
+| IMU | Joiner | yes | the 8 values [upper arm w, x, y, z, forearm w, x, y, z], timed by the upper-arm IMU (~146 Hz); recorded. The blocks use only the vertical in each IMU's axes: upper-arm angle and elbow angle, no compass, no IMU calibration |
 | LoadCell | UDPClient | yes | K6D80 + GSV-8DS force/torque, port 50800 (placeholder until its connection is known) |
 | Effort | Trigger | yes | operator state of the trial: empty (-1), relaxed (0), medium (0.5), max (1). Start capture starts the trial on the robot; the fit runs by itself after the first max trial, later trials validate the model |
 | Robot | UDPClient | yes | sends the Effort code to the perturbation program (port 50900), receives its state (port 50910) |
-| Calibration | PerturbationCalibration | custom | per step: dx, dF; per trial: identified K (the trial ends when the robot's trial ends); fit after the first max trial: quality check (GOOD / WEAK / REDO), relaxed reference, direction, scale and index window per pair, model parameters, writes the model file; validation trials after it: predicted vs measured K, validation verdict (PASS / FAIL / REPEAT VALIDATION). Param `handle_offset:0;0;-0.12`: middle of the fist 12 cm below the robot flange (the handle is 26 cm long, the hand holds its upper part; the calibrations agree, fitted lever 4-12 cm) |
+| Calibration | PerturbationCalibration | custom | per step: dx, dF; per trial: identified K and the mean IMU posture (`posture:imu;90;90`; 90/90 is only the reference posture written to the model file) (the trial ends when the robot's trial ends); fit after the first max trial: quality check (GOOD / WEAK / REDO), relaxed reference, direction, scale and index window per pair, model parameters, writes the model file; validation trials after it: predicted vs measured K, validation verdict (PASS / FAIL / REPEAT VALIDATION). Param `handle_offset:0;0;-0.12`: middle of the fist 12 cm below the robot flange (the handle is 26 cm long, the hand holds its upper part; the calibrations agree, fitted lever 4-12 cm) |
 | Session | Trigger | yes | run: relaxed (0) and tense (1) captures set the reference and direction of this mounting |
-| Stiffness | StiffnessProjection | custom | features + posture (IMU, else session posture) -> 3x3 hand stiffness |
+| Stiffness | StiffnessProjection | custom | forearm delay + posture (IMU, else session posture) -> hand stiffness; the input layout (lag, sample rate, feature index) comes from the model file |
 | Commands | Projector | yes | selects the two commands (elements 10, 11): the operator's translational and rotational stiffness from the hand model (6x6 hand stiffness at the handle, each 3x3 block reduced to one number) with its relaxed..max span mapped linearly onto the slave's range, 300-700 N/m and 20-40 Nm/rad (slave gain 40-80, of which half acts), as the Virtuose trigger's 0..1 is mapped onto 300-700 N/m |
 | ToSlave | UDPClient | yes | the two stiffness commands to the slave, port 4500 |
 | ToMonitor | UDPClient | yes | full output to port 50510 (watch_stiffness.py) |
@@ -35,7 +39,7 @@ slave), which must never run at the same time.
 
 | Program | Why outside | Link |
 |---|---|---|
-| USB bridge `python3 sensors.py` (MOSAIC ports built in) | no built-in block reads the board over USB | sends the board's features to MOSAIC as if they came over Wi-Fi; switches the vibrator on the Vibrator card's commands |
+| USB bridge `python3 sensors.py` | only for the old lock-in firmware over USB | NOT used with the sweep firmware (the board sends over Wi-Fi to MOSAIC directly); `run/session.sh` still starts it, see Open below |
 | Perturbation program `./perturbation` (robot 169.254.105.210 and MOSAIC mode built in) | libfranka 1 kHz real-time control | runs one trial of 12 translation steps (15 mm in 0.15 s, K_r = 1000 N/m) and 6 rotation steps (20 deg in 0.6 s, 10 Nm/rad), about 43 s, per Effort start, prints each step, streams its state with the step phase |
 | Teleoperation slave (with energy tank) | libfranka 1 kHz real-time control | reads the two stiffness commands on port 4500 (to be added) |
 
@@ -43,14 +47,26 @@ slave), which must never run at the same time.
 
 | Port | From -> to | Content |
 |---|---|---|
-| 50500 | USB bridge -> MOSAIC | 12 doubles, elastography features |
-| 50601 | MOSAIC -> USB bridge | text, vibrator on/off |
-| 50700 | IMU nodes -> MOSAIC | 8 values, quaternions (placeholder) |
+| 4210 | board -> MOSAIC | 800-byte packets, 100 x 4 uint16 (mV): two mics, two drive-monitor channels |
+| 50601 | MOSAIC / `vib.py` -> board | text, vibrator on/off (on, off, start, stop) |
+| 11003 | IMU 3 (upper arm) -> broadcast 192.168.0.255 | 52 bytes, 13 floats: quaternion w, x, y, z, then acc, gyro, mag |
+| 11042 | IMU 42 (forearm) -> broadcast 192.168.0.255 | as 11003 |
 | 50800 | load cell -> MOSAIC | force/torque (placeholder) |
 | 50900 | MOSAIC -> perturbation program | 1 double, Effort code: starts a trial (-1 empty, 0 relaxed, 0..1 effort; 9 ignored) |
 | 50910 | perturbation program -> MOSAIC | 100 Hz, 22 doubles: t, x, y, z, x_d, y_d, z_d, F_ext x, y, z, q_w, q_x, q_y, q_z, K_r, phase (0 idle, 1 rest, 2 ramp up, 3 hold, 4 ramp down), trial number (0 between trials), desired rotation offset x, y, z (rad), rotational K_r (Nm/rad), step kind (0 shift, 1 turn) |
 | 4500 | MOSAIC -> slave | 2 doubles: translational stiffness command (N/m), rotational stiffness command (Nm/rad) |
 | 50510 | MOSAIC -> monitor | 12 doubles, full stiffness output |
+
+## Open before the robot PC uses the Wi-Fi board (2026-12-01)
+
+- Network: the board joins the hotspot `sadeghsurface` with the fixed address 192.168.137.50 and sends to
+  192.168.137.1:4210. The robot PC must be that address on that network (its own hotspot with the same name and
+  address range) or the firmware destination must change.
+- `run/session.sh`: drop `sensors.py` and the `/dev/ttyUSB0` checks; check 4210 instead of 50500; vibrator off with
+  `stop` over UDP to 192.168.137.50:50601 instead of over the serial port.
+- Vibrator card: see the Vibrator row.
+- Biceps pair: the firmware reads only GPIO36/39 (forearm). For both pairs: a second CrossCorrelation block, a Joiner
+  (`timer:` one of them) in front of Calibration and Stiffness, `features:0;3`, no `single:`.
 
 ## Folders (robot PC)
 
@@ -171,4 +187,4 @@ Done and checked without the robot (`mosaic/blocks/test/`): both custom blocks; 
 simulated operator, board and IMUs, with the real perturbation program built against a libfranka stub that simulates
 the handle and the hand (`test/robot_stub`); the bridge's vibrator commands (fake board on a pseudo-terminal). Not yet
 tested on the robot. To add: the slave's input for the two stiffness commands on port 4500. Placeholders to fill when the hardware is
-there: IMU node address and format (quaternions aligned to the arm segments), load-cell connection, frame and sign.
+there: IMU node address (format: the IMU quaternions as sent, x along the bone towards the hand, -y forward; only the vertical is used), load-cell connection, frame and sign.

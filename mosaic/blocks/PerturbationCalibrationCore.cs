@@ -73,6 +73,13 @@ public sealed class PerturbationCalibrationCore
         public string Axes { get; set; } = "xyz";
         public double[] ArmLengths { get; set; } = { 0.30, 0.27, 0.07 };
         public string IndexKind { get; set; } = "phase";
+        /// <summary>Feature layout of the sensor input, see <see cref="StiffnessProjectionModel.IndexDefinition.Input"/>.
+        /// </summary>
+        public string IndexInput { get; set; } = StiffnessProjectionModel.InputCosSin;
+        public double SampleRateHz { get; set; } = StiffnessProjectionModel.DefaultSampleRateHz;
+        /// <summary>Feature indices per pair (biceps, triceps); null = the defaults of the input (cossin: 8,9 and
+        /// 10,11; lag: 0 and 3, two CrossCorrelation summaries joined).</summary>
+        public int[][]? Features { get; set; }
         public double DriveHz { get; set; } = 45.0;
         public double SpacingM { get; set; } = 0.02;
         public double LagOffsetDeg { get; set; }
@@ -129,7 +136,7 @@ public sealed class PerturbationCalibrationCore
 
     private readonly Options _o;
     private readonly ArmModel _arm;
-    private readonly int[][] _features;
+    private readonly StiffnessProjectionModel.IndexDefinition _input;  // feature layout of OnFeatures
     private readonly Window _rest = new(), _capture = new();
     private double _captureKr;
     private readonly PhaseCapture _phases = new();
@@ -170,7 +177,8 @@ public sealed class PerturbationCalibrationCore
     {
         _o = options;
         _arm = new ArmModel(options.ArmLengths[0], options.ArmLengths[1], options.ArmLengths[2]);
-        _features = new StiffnessProjectionModel.IndexDefinition().Features;
+        StiffnessProjectionModel.CheckInput(options.IndexInput, options.IndexKind, options.SampleRateHz);
+        _input = InputDefinition(options);
         _sessionStamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
     }
 
@@ -182,12 +190,25 @@ public sealed class PerturbationCalibrationCore
             return;
         var phase = new double?[2];
         for (int p = 0; p < 2; p++)
-        {
-            int ci = _features[p][0], si = _features[p][1];
-            if (Math.Max(ci, si) < features.Count && features[ci] * features[ci] + features[si] * features[si] > 0.25)
-                phase[p] = Math.Atan2(features[si], features[ci]) * 180.0 / Math.PI;
-        }
+            phase[p] = StiffnessProjectionModel.PhaseOf(_input, p, features);
         _phases.Add(phase);
+    }
+
+    /// <summary>Index definition with the feature layout of the options (input, sample rate, drive frequency, feature
+    /// indices); the fit starts from it.</summary>
+    private static StiffnessProjectionModel.IndexDefinition InputDefinition(Options o)
+    {
+        var index = new StiffnessProjectionModel.IndexDefinition
+        {
+            Kind = o.IndexKind, Input = o.IndexInput, SampleRateHz = o.SampleRateHz, DriveHz = o.DriveHz,
+        };
+        if (o.Features is not null)
+            index.Features = o.Features.Select(f => new[] { f[0], f.Length > 1 ? f[1] : -1 }).ToArray();
+        else if (o.IndexInput == StiffnessProjectionModel.InputLag)
+            index.Features = new[] { new[] { 0, -1 }, new[] { 3, -1 } };
+        if (o.IndexInput == StiffnessProjectionModel.InputLag)
+            index.WindowHighDeg = new[] { StiffnessProjectionModel.LagWindowHighDeg, StiffnessProjectionModel.LagWindowHighDeg };
+        return index;
     }
 
     public void OnImu(IReadOnlyList<double> q)
@@ -655,11 +676,11 @@ public sealed class PerturbationCalibrationCore
                     kEmpty[r, c] += t.K![r, c] / empty.Count;
         _kEmpty = kEmpty;
 
-        var index = new StiffnessProjectionModel.IndexDefinition
-        {
-            Kind = _o.IndexKind, DriveHz = _o.DriveHz, SpacingM = _o.SpacingM, LagOffsetDeg = _o.LagOffsetDeg,
-            SingleIndex = _o.SingleIndex,
-        };
+        var index = InputDefinition(_o);
+        index.SpacingM = _o.SpacingM;
+        index.LagOffsetDeg = _o.LagOffsetDeg;
+        index.SingleIndex = _o.SingleIndex;
+        bool lag = _o.IndexInput == StiffnessProjectionModel.InputLag;
         var previous = TryLoad(_o.ModelPath);
         if (_replayDirection is not null)
             index.Direction = (double[])_replayDirection.Clone();
@@ -682,7 +703,7 @@ public sealed class PerturbationCalibrationCore
             if (tense is double ts && Math.Abs(StiffnessProjectionModel.WrapDeg(ts - rel.Value))
                 >= StiffnessProjectionModel.MinDirectionChangeDeg)
                 index.Direction[p] = TrendDirection(muscle.Where(t => t.Phase[p] is not null)
-                    .Select(t => (t.Code, t.Phase[p]!.Value)).ToList(), rel.Value);
+                    .Select(t => (t.Code, t.Phase[p]!.Value)).ToList(), rel.Value, index.WindowHighDeg[p]);
             msg.Add($"{StiffnessProjectionModel.Pairs[p]}: relaxed {rel.Value:F1} deg, strongest {Deg(tense)}, "
                     + $"direction {index.Direction[p]:+0;-0}");
         }
@@ -696,13 +717,16 @@ public sealed class PerturbationCalibrationCore
             Log("fit: fewer than two trials with the needed phases");
             return null;
         }
-        var raw = usable.Select(t => Enumerable.Range(0, 2).Select(p =>
-            StiffnessProjectionModel.RawIndex(index, p, t.Phase[single >= 0 ? single : p]!.Value)).ToArray()).ToList();
+        // single index: the other pair takes this pair's reference and direction BEFORE the indices are computed, so
+        // that both pairs get the same index and scale (as Sigmas does in the run); computing them first gave the
+        // other pair an index from its own default reference and direction, and a meaningless scale
         if (single >= 0)
         {
             index.Direction[1 - single] = index.Direction[single];
             index.RelaxedPhaseDeg[1 - single] = index.RelaxedPhaseDeg[single];
         }
+        var raw = usable.Select(t => Enumerable.Range(0, 2).Select(p =>
+            StiffnessProjectionModel.RawIndex(index, p, t.Phase[single >= 0 ? single : p]!.Value)).ToArray()).ToList();
         for (int p = 0; p < 2; p++)
         {
             index.Scale[p] = Math.Max(raw.Max(r => r[p]), 1e-9);
@@ -710,8 +734,10 @@ public sealed class PerturbationCalibrationCore
                 Log($"fit: warning, the {StiffnessProjectionModel.Pairs[p]} index never rises above relaxed");
         }
         // the trials' indices above use the default window; the run uses a window fitted to the calibrated change
-        for (int p = 0; p < 2; p++)
-            index.WindowHighDeg[p] = StiffnessProjectionModel.WindowHighFromScale(index.Scale[p]);
+        // (lag input: a delay never wraps, the window stays -180..180 deg)
+        if (!lag)
+            for (int p = 0; p < 2; p++)
+                index.WindowHighDeg[p] = StiffnessProjectionModel.WindowHighFromScale(index.Scale[p]);
         Log($"fit: index scale biceps {index.Scale[0]:F1} deg, triceps {index.Scale[1]:F1} deg; window "
             + $"{index.WindowHighDeg[0] - 360:F0}..{index.WindowHighDeg[0]:F0} and "
             + $"{index.WindowHighDeg[1] - 360:F0}..{index.WindowHighDeg[1]:F0} deg");
@@ -874,12 +900,13 @@ public sealed class PerturbationCalibrationCore
 
     /// <summary>Index direction for which the index rises with the effort code: score = concordant minus discordant
     /// trial pairs (code vs index); a tie goes to the direction with the smaller index at the strongest trials.</summary>
-    private static double TrendDirection(List<(double Code, double Phase)> trials, double relaxedDeg)
+    private static double TrendDirection(List<(double Code, double Phase)> trials, double relaxedDeg,
+        double highDeg = StiffnessProjectionModel.DefaultWindowHighDeg)
     {
         double strongest = trials.Max(t => t.Code);
         (int Score, double Top) Rate(double d)
         {
-            var idx = trials.Select(t => StiffnessProjectionModel.WrapIndexDeg(d * (t.Phase - relaxedDeg))).ToList();
+            var idx = trials.Select(t => StiffnessProjectionModel.WrapIndexDeg(d * (t.Phase - relaxedDeg), highDeg)).ToList();
             int score = 0;
             for (int i = 0; i < trials.Count; i++)
                 for (int j = 0; j < trials.Count; j++)

@@ -14,5 +14,6 @@
     <Compile Remove="replay/**" />
     <Compile Remove="arm/**" />
     <Compile Remove="fit/**" />
+    <Compile Remove="lag/**" />
   </ItemGroup>
 </Project>

@@ -6,23 +6,26 @@ using MOSAIC.Models.Elastography;
 
 // dotnet run -- <reference.json from make_arm_reference.py>
 // Compares muscle lengths, J, J_m, H and the hand Jacobian J6 of ArmModel with the Python arm model; session cases also go through
-// ArmModel.SessionPosture, and every case through FromQuaternions (posture -> quaternions -> posture). Exit 1 on a miss.
+// ArmModel.SessionPosture and through FromQuaternions (posture -> IMU quaternions, each with a random compass heading ->
+// posture). Exit 1 on a miss.
 const double TolLength = 1e-9, TolJ = 1e-6, TolH = 1e-4;
 var root = JsonDocument.Parse(File.ReadAllText(args[0])).RootElement;
 var names = root.GetProperty("names").EnumerateArray().Select(n => n.GetString()).ToArray();
 bool ok = names.SequenceEqual(new ArmModel().Names);
 Console.WriteLine($"muscle names and order: {(ok ? "PASS" : "FAIL")}");
 int index = 0;
+var rng = new Random(7);
 foreach (var c in root.GetProperty("cases").EnumerateArray())
 {
     var arm = new ArmModel(c.GetProperty("upper_arm_m").GetDouble(), c.GetProperty("forearm_m").GetDouble());
     var given = new Posture(Mat(c.GetProperty("upper_arm")), c.GetProperty("elbow_angle").GetDouble(),
         Vec(c.GetProperty("shoulder")), Mat(c.GetProperty("torso")));
-    var postures = new (string Label, Posture P)[] { ("given", given), ("quaternions", ViaQuaternions(given)) }.ToList();
+    var postures = new (string Label, Posture P)[] { ("given", given) }.ToList();
     if (c.GetProperty("kind").GetString() == "session")
     {
         var a = Vec(c.GetProperty("angles_deg"));
         postures.Add(("SessionPosture", ArmModel.SessionPosture(a[0], a[1])));
+        postures.Add(("IMU quaternions", ViaImuQuaternions(given, rng)));
     }
     foreach (var (label, p) in postures)
     {
@@ -41,18 +44,27 @@ foreach (var c in root.GetProperty("cases").EnumerateArray())
 }
 return ok ? 0 : 1;
 
-static Posture ViaQuaternions(Posture p)
+// The IMU frames as strapped: x along the bone towards the hand (segment -y), -y facing forward (segment x), z = segment -z;
+// then each IMU gets its own compass heading (turn about vertical), which FromQuaternions must ignore.
+static Posture ViaImuQuaternions(Posture p, Random rng)
 {
-    var rFa = new double[3, 3];
-    double c = Math.Cos(p.ElbowAngle), s = Math.Sin(p.ElbowAngle);
-    for (int i = 0; i < 3; i++)
-    {
-        rFa[i, 0] = p.UpperArm[i, 0] * c + p.UpperArm[i, 1] * s;
-        rFa[i, 1] = -p.UpperArm[i, 0] * s + p.UpperArm[i, 1] * c;
-        rFa[i, 2] = p.UpperArm[i, 2];
-    }
-    var q = ArmModel.FromQuaternions(Quat(p.UpperArm), Quat(rFa), p.Torso);
+    var rFa = MatMul(p.UpperArm, RotZ(p.ElbowAngle));
+    double[,] mount = { { 0, -1, 0 }, { -1, 0, 0 }, { 0, 0, -1 } };
+    double[] Imu(double[,] seg) => Quat(MatMul(RotZ(rng.NextDouble() * 2 * Math.PI), MatMul(seg, mount)));
+    var q = ArmModel.FromQuaternions(Imu(p.UpperArm), Imu(rFa), p.Torso);
     return q with { Shoulder = p.Shoulder };
+}
+
+static double[,] RotZ(double a) => new[,] { { Math.Cos(a), -Math.Sin(a), 0 }, { Math.Sin(a), Math.Cos(a), 0 }, { 0, 0, 1 } };
+
+static double[,] MatMul(double[,] a, double[,] b)
+{
+    var r = new double[3, 3];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            for (int k = 0; k < 3; k++)
+                r[i, j] += a[i, k] * b[k, j];
+    return r;
 }
 
 // rotation matrix -> unit quaternion (w, x, y, z), Shepperd's method

@@ -55,10 +55,22 @@ def quat(r):
     return [float(v) for v in q]
 
 
+# The IMUs as strapped: x along the bone towards the hand (segment -y), -y facing forward (segment x), z = segment -z. Each
+# IMU gets its own compass heading, which the blocks must ignore (they use only the vertical in each IMU's axes).
+IMU_MOUNT = np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1.0]])
+IMU_RNG = np.random.default_rng(5)
+
+
+def rot_z(a):
+    return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+
+
 def posture_quats(p):
-    c, s = np.cos(p.elbow_angle), np.sin(p.elbow_angle)
-    fa = p.upper_arm @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-    return quat(p.upper_arm) + quat(fa)
+    fa = p.upper_arm @ rot_z(p.elbow_angle)
+
+    def imu(seg):
+        return quat(rot_z(IMU_RNG.uniform(0, 2 * np.pi)) @ seg @ IMU_MOUNT)
+    return imu(p.upper_arm) + imu(fa)
 
 
 def main():
