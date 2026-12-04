@@ -47,9 +47,12 @@ public sealed class StiffnessProjectionModel
 {
     public const string Format1 = "stiffness_projection/1";
     public const string Format2 = "stiffness_projection/2";
-    public const string Format3 = HandModel.Format;
+    public const string Format3 = HandModel.Format3;
+    /// <summary>Hand model with a drive per muscle group and wrist joint (pairs biceps and forearm since 12-01).</summary>
+    public const string Format4 = HandModel.Format;
     public const int OutputLength = 12;
     public const int ValidIndex = 9;
+    /// <summary>Pair names of formats 1-3; a format-4 file names its own (<see cref="PairNames"/>).</summary>
     public static readonly string[] Pairs = { "biceps", "triceps" };
     public static readonly string[] OutputNames =
     {
@@ -107,7 +110,7 @@ public sealed class StiffnessProjectionModel
     private readonly string[] _muscles;
     private readonly double[] _fMax, _l0;
     private readonly ArmModel? _arm;  // null for format 1 (fixed geometry)
-    private static readonly string[] Formats = { Format1, Format2, Format3 };
+    private static readonly string[] Formats = { Format1, Format2, Format3, Format4 };
     private double[,] _j;      // 3 x 4
     private double[,] _jm;     // M x 4
     private double[,,] _h;     // M x 4 x 4
@@ -124,6 +127,12 @@ public sealed class StiffnessProjectionModel
     public CommandMap? RotationCommand { get; set; }
     /// <summary>The hand model of a format-3 file, null for formats 1 and 2.</summary>
     public HandModel? Hand { get; }
+    /// <summary>Names of the two sensor pairs (index keys of the model file): biceps, triceps (formats 1-3) or the
+    /// pairs of the format-4 file (biceps, forearm).</summary>
+    public string[] PairNames { get; private set; } = (string[])Pairs.Clone();
+    /// <summary>Output names with this model's pair names.</summary>
+    public string[] Output => OutputNames.Select(n => n == "sigma_biceps" ? $"sigma_{PairNames[0]}"
+        : n == "sigma_triceps" ? $"sigma_{PairNames[1]}" : n).ToArray();
 
     public string Kind => Index.Kind;
     public int MuscleCount => _fMax.Length;
@@ -162,9 +171,10 @@ public sealed class StiffnessProjectionModel
                 SessionElbowDeg = p1.GetProperty("elbow_deg").GetDouble();
             }
         }
-        else if (Format == Format3)
+        else if (Format == Format3 || Format == Format4)
         {
             Hand = HandModel.FromJson(root, _gamma);
+            PairNames = (string[])Hand.PairNames.Clone();
             _arm = Hand.Arm;
             _fMax = (double[])_arm.FMax.Clone();
             _l0 = (double[])_arm.L0.Clone();
@@ -191,7 +201,7 @@ public sealed class StiffnessProjectionModel
                 FitReport = JsonNode.Parse(fit.GetRawText());
         }
 
-        Groups = Format == Format3 ? Array.Empty<Group>() : root.GetProperty("groups").EnumerateArray().Select(g =>
+        Groups = Hand is not null ? Array.Empty<Group>() : root.GetProperty("groups").EnumerateArray().Select(g =>
         {
             var weights = new double[2];
             foreach (var d in g.GetProperty("drivers").EnumerateObject())
@@ -216,13 +226,13 @@ public sealed class StiffnessProjectionModel
         };
         for (int p = 0; p < 2; p++)
         {
-            Index.Scale[p] = idx.GetProperty("scale").GetProperty(Pairs[p]).GetDouble();
-            Index.RelaxedPhaseDeg[p] = idx.GetProperty("relaxed_phase_deg").GetProperty(Pairs[p]).GetDouble();
+            Index.Scale[p] = idx.GetProperty("scale").GetProperty(PairNames[p]).GetDouble();
+            Index.RelaxedPhaseDeg[p] = idx.GetProperty("relaxed_phase_deg").GetProperty(PairNames[p]).GetDouble();
             if (idx.TryGetProperty("direction", out var dir))
-                Index.Direction[p] = dir.GetProperty(Pairs[p]).GetDouble();
+                Index.Direction[p] = dir.GetProperty(PairNames[p]).GetDouble();
             if (idx.TryGetProperty("window_high_deg", out var win) && win.ValueKind == JsonValueKind.Object)
-                Index.WindowHighDeg[p] = win.GetProperty(Pairs[p]).GetDouble();
-            var f = idx.GetProperty("features").GetProperty(Pairs[p]);
+                Index.WindowHighDeg[p] = win.GetProperty(PairNames[p]).GetDouble();
+            var f = idx.GetProperty("features").GetProperty(PairNames[p]);
             Index.Features[p] = new[] { f[0].GetInt32(), f.GetArrayLength() > 1 ? f[1].GetInt32() : -1 };
         }
         if (Index.Kind != "phase" && Index.Kind != "speed2")
@@ -271,11 +281,12 @@ public sealed class StiffnessProjectionModel
         (_j, _jm, _h) = Unpack(arm.Geometry(ArmModel.SessionPosture(sessionUpperArmDeg, sessionElbowDeg)));
     }
 
-    /// <summary>New format-3 model (written by the PerturbationCalibration block).</summary>
+    /// <summary>New hand model (format 4, written by the PerturbationCalibration block).</summary>
     public StiffnessProjectionModel(HandModel hand, IndexDefinition index)
     {
-        Format = Format3;
+        Format = Format4;
         Hand = hand;
+        PairNames = (string[])hand.PairNames.Clone();
         _gamma = hand.Gamma;
         _arm = hand.Arm;
         _muscles = hand.Arm.Names;
@@ -342,10 +353,10 @@ public sealed class StiffnessProjectionModel
     /// <summary>Drive of the hand model: mean sigma.</summary>
     public static double Drive(double[] sigma) => 0.5 * (sigma[0] + sigma[1]);
 
-    /// <summary>Format-3 output for given sigmas, or null if K_j is not positive definite.</summary>
+    /// <summary>Hand model output (formats 3 and 4) for given sigmas, or null if K_j is not positive definite.</summary>
     private double[]? HandOutput(double[] sigma)
     {
-        var k6 = Hand!.HandStiffness(Drive(sigma));
+        var k6 = Hand!.HandStiffness(sigma);
         if (k6 is null)
             return null;
         var kt = HandModel.Block(k6, 0);
@@ -370,15 +381,17 @@ public sealed class StiffnessProjectionModel
     }
 
     /// <summary>Phase (deg) of pair p in a feature vector, or null: cos/sin features without a usable phase, a delay
-    /// of 0 (CrossCorrelation found no usable peak) or a pair that is not read (index -1) or beyond a short vector.
-    /// Lag input: the phase the delay gives at the reference frequency, 360 DriveHz lag / SampleRateHz.</summary>
+    /// of 0 (CrossCorrelation found no usable peak, or a peak at zero lag) or a pair that is not read (index -1) or
+    /// beyond a short vector. Lag input: the phase the delay gives at the reference frequency, 360 DriveHz lag /
+    /// SampleRateHz; negative delays are valid (CrossCorrelation with a symmetric range, Lags:-36:36: the biceps delay
+    /// of 12-03 went from -16 samples relaxed to +5 at max).</summary>
     public static double? PhaseOf(IndexDefinition index, int p, IReadOnlyList<double> features)
     {
         var f = index.Features[p];
         if (index.Input == InputLag)
         {
             int li = f[0];
-            if (li < 0 || li >= features.Count || !(features[li] > 0))
+            if (li < 0 || li >= features.Count || !double.IsFinite(features[li]) || features[li] == 0)
                 return null;
             return 360.0 * index.DriveHz * features[li] / index.SampleRateHz;
         }
@@ -504,10 +517,10 @@ public sealed class StiffnessProjectionModel
         {
             if (meanPhaseDeg[p] is not double v)
             {
-                msg.Add($"{Pairs[p]}: no phase, relaxed reference kept at {Index.RelaxedPhaseDeg[p]:F1} deg");
+                msg.Add($"{PairNames[p]}: no phase, relaxed reference kept at {Index.RelaxedPhaseDeg[p]:F1} deg");
                 continue;
             }
-            msg.Add($"{Pairs[p]}: relaxed reference {Index.RelaxedPhaseDeg[p]:F1} -> {v:F1} deg");
+            msg.Add($"{PairNames[p]}: relaxed reference {Index.RelaxedPhaseDeg[p]:F1} -> {v:F1} deg");
             Index.RelaxedPhaseDeg[p] = v;
         }
         return string.Join("; ", msg);
@@ -524,18 +537,18 @@ public sealed class StiffnessProjectionModel
         {
             if (meanPhaseDeg[p] is not double v)
             {
-                msg.Add($"{Pairs[p]}: no phase, direction kept at {Index.Direction[p]:+0;-0}");
+                msg.Add($"{PairNames[p]}: no phase, direction kept at {Index.Direction[p]:+0;-0}");
                 continue;
             }
             double change = WrapIndexDeg(Index.Direction[p] * (v - Index.RelaxedPhaseDeg[p]), Index.WindowHighDeg[p]);
             if (Math.Abs(change) < MinDirectionChangeDeg)
             {
-                msg.Add($"{Pairs[p]}: change {change:F1} deg too small, direction kept at {Index.Direction[p]:+0;-0}");
+                msg.Add($"{PairNames[p]}: change {change:F1} deg too small, direction kept at {Index.Direction[p]:+0;-0}");
                 continue;
             }
             if (change < 0)
                 Index.Direction[p] = -Index.Direction[p];
-            msg.Add($"{Pairs[p]}: index change {Math.Abs(change):F1} deg, direction {Index.Direction[p]:+0;-0}");
+            msg.Add($"{PairNames[p]}: index change {Math.Abs(change):F1} deg, direction {Index.Direction[p]:+0;-0}");
         }
         return string.Join("; ", msg);
     }
@@ -551,8 +564,8 @@ public sealed class StiffnessProjectionModel
         {
             var root = new JsonObject
             {
-                ["format"] = Format3,
-                ["output"] = new JsonArray(OutputNames.Select(n => (JsonNode)n).ToArray()),
+                ["format"] = Format4,
+                ["output"] = new JsonArray(Output.Select(n => (JsonNode)n).ToArray()),
                 ["gamma"] = _gamma,
                 ["muscles"] = new JsonArray(_muscles.Select(n => (JsonNode)n).ToArray()),
             };
@@ -604,7 +617,7 @@ public sealed class StiffnessProjectionModel
 
     private JsonObject IndexJson()
     {
-        JsonObject PerPair(double[] v) => new() { [Pairs[0]] = v[0], [Pairs[1]] = v[1] };
+        JsonObject PerPair(double[] v) => new() { [PairNames[0]] = v[0], [PairNames[1]] = v[1] };
         return new JsonObject
         {
             ["kind"] = Index.Kind, ["input"] = Index.Input, ["sample_rate_hz"] = Index.SampleRateHz,
@@ -615,8 +628,8 @@ public sealed class StiffnessProjectionModel
             ["sigma_max"] = Index.SigmaMax,
             ["features"] = new JsonObject
             {
-                [Pairs[0]] = new JsonArray(Index.Features[0][0], Index.Features[0][1]),
-                [Pairs[1]] = new JsonArray(Index.Features[1][0], Index.Features[1][1]),
+                [PairNames[0]] = new JsonArray(Index.Features[0][0], Index.Features[0][1]),
+                [PairNames[1]] = new JsonArray(Index.Features[1][0], Index.Features[1][1]),
             },
         };
     }
@@ -652,8 +665,13 @@ public sealed class StiffnessProjectionModel
 
     // --- helpers ---
 
-    public static int PairIndex(string name) => Array.IndexOf(Pairs, name) is var i and >= 0
-        ? i : throw new InvalidDataException($"unknown index '{name}'");
+    /// <summary>Slot of a pair name: biceps 0; triceps (formats 1-3) or forearm (format 4) 1.</summary>
+    public static int PairIndex(string name) => name switch
+    {
+        "biceps" => 0,
+        "triceps" or "forearm" => 1,
+        _ => throw new InvalidDataException($"unknown index '{name}'"),
+    };
 
     public static double Mod360(double a) => a - 360.0 * Math.Floor(a / 360.0);
 

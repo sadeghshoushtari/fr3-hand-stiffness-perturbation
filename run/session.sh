@@ -7,16 +7,20 @@
 #
 # 1. Checks: both repositories on their GitHub branch without local edits (offers the reset), perturbation /
 #    slave_ti / master_ti built from the current sources and MOSAIC built with every block of this repository (builds
-#    them if not), robot reachable, board port present and free, UDP ports free, no program of an earlier session
-#    still running; teleoperation also the model file (format, date, calibration verdicts).
+#    them if not), robot reachable, this PC on the board's network (192.168.137.1), the board answering on Wi-Fi with
+#    its vibrator off, UDP ports free, no program of an earlier session still running; teleoperation also the model
+#    file (format, date, calibration verdicts).
 # 2. Starts everything in the tmux session "thesis", one pane per program, each pane logged to the session folder
 #    <thesis>/sessions/<date_time>_<kind>/ (with the git commits, the robot and sensor logs and the model file).
-# 3. The control pane (top left) lists the steps. q + Enter there ends the session: robot programs stopped, vibrator
-#    off (also sent to the board directly), MOSAIC closed, results and logs copied, summary printed. The same shutdown
-#    runs on Ctrl+C in the control pane, when the tmux session is closed, and with run/stop.sh.
+# 3. The control pane (top left) lists the steps. The vibrator is switched on MOSAIC's Vibrator card (VibratorSwitch
+#    block) or with on / off + Enter in the control pane (the board takes only the exact words on/off/start/stop over
+#    UDP). q + Enter ends the session: robot programs stopped, vibrator off (confirmed by the board's reply), MOSAIC closed,
+#    results and logs copied, summary printed. The same shutdown runs on Ctrl+C in the control pane, when the tmux
+#    session is closed, and with run/stop.sh. The board's firmware has no time limit: the vibrator runs until it gets
+#    the stop.
 #
 # --dry-run: the checks only, nothing changed or started. --test: on a PC without robot and board (stand-in programs,
-# no checks or builds), to try the panes and the shutdown. Environment: THESIS_DIR, ROBOT_IP, BOARD_PORT, DOTNET,
+# no checks or builds), to try the panes and the shutdown. Environment: THESIS_DIR, ROBOT_IP, BOARD_IP, DOTNET,
 # SESSIONS_DIR override the defaults below.
 set -uo pipefail
 
@@ -28,7 +32,10 @@ MOSAIC=$THESIS/mosaic-2.0/MOSAIC
 MODELS=$THESIS/mosaic_models
 MLOGS=$THESIS/mosaic_logs
 ROBOT_IP=${ROBOT_IP:-169.254.105.210}
-BOARD=${BOARD_PORT:-/dev/ttyUSB0}
+BOARD_IP=${BOARD_IP:-192.168.137.50}  # wearable board (sweep firmware) on the hotspot sadeghsurface, fixed address
+BOARD_CMD=50601                       # its command port: on/off/start/stop, reply "ok on" / "ok off"
+BOARD_DATA=4210                       # it sends its packets to PC_IP on this port (MOSAIC Board block)
+PC_IP=192.168.137.1                   # fixed in the firmware: this PC must have this address
 DOTNET=${DOTNET:-$HOME/.dotnet/dotnet}
 [ -x "$DOTNET" ] || DOTNET=$(command -v dotnet || echo dotnet)
 TS=thesis  # tmux session
@@ -66,7 +73,7 @@ ask() {
 }
 
 # processes of our programs, by command line (the repository path contains "perturbation", so match the binary)
-PATTERNS=('sensors\.py' '(^|/)perturbation( |$)' '(^|/)slave_ti( |$)' '(^|/)master_ti( |$)' 'MOSAIC\.Desktop'
+PATTERNS=('(^|/)perturbation( |$)' '(^|/)slave_ti( |$)' '(^|/)master_ti( |$)' 'MOSAIC\.Desktop'
   'tank_logger\.py' 'teleop_logger\.py' 'stiffness_sender\.py')
 ours() {
   local p
@@ -77,8 +84,8 @@ ours() {
 
 check_tools() {
   local t missing=()
-  for t in tmux git g++ python3 ping ss; do command -v "$t" >/dev/null || missing+=("$t"); done
-  if [ ${#missing[@]} -eq 0 ]; then ok "tools: tmux, git, g++, python3, ping, ss"; else bad "missing: ${missing[*]}"; fi
+  for t in tmux git g++ python3 ping ss ip timeout dd; do command -v "$t" >/dev/null || missing+=("$t"); done
+  if [ ${#missing[@]} -eq 0 ]; then ok "tools: tmux, git, g++, python3, ping, ss, ip, timeout, dd"; else bad "missing: ${missing[*]}"; fi
 }
 
 check_repo() {  # dir branch name
@@ -137,8 +144,9 @@ check_mosaic() {
     if [ ! -e "$t" ]; then missing+=("$(basename "$f")"); elif ! cmp -s "$f" "$t"; then changed+=("$(basename "$f")"); fi
   done
   local factory=$MOSAIC/MOSAIC/Components/Factory/BlockFactory.cs
-  if grep -q '"perturbationcalibration"' "$factory" 2>/dev/null && grep -q '"stiffnessprojection"' "$factory"; then
-    ok "MOSAIC: both blocks registered in BlockFactory.cs"
+  if grep -q '"perturbationcalibration"' "$factory" 2>/dev/null && grep -q '"stiffnessprojection"' "$factory" \
+    && grep -q '"gsv8serial"' "$factory" && grep -q '"vibratorswitch"' "$factory"; then
+    ok "MOSAIC: our four blocks registered in BlockFactory.cs"
   else
     bad "MOSAIC: blocks not registered in BlockFactory.cs (mosaic/blocks/README.md, step 2)"
   fi
@@ -164,23 +172,42 @@ check_robot() {
   if ping -c 1 -W 1 "$ROBOT_IP" >/dev/null 2>&1; then ok "robot $ROBOT_IP answers"; else bad "robot $ROBOT_IP does not answer (cable, robot on?)"; fi
 }
 
-check_board() {
-  if [ ! -e "$BOARD" ]; then
-    local found
-    found=$(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null)
-    if [ "$(echo "$found" | grep -c .)" -eq 1 ]; then
-      warn "board: $BOARD missing, using $found"
-      BOARD=$found
-    else
-      bad "board: no serial port ($BOARD missing; found: ${found:-none}). USB cable plugged in?"
-      return
-    fi
+board_cmd() {  # word: sends it to the board's command port and prints the reply ("ok on" / "ok off"); 1 = no reply
+  # bash's own UDP socket; dd reads one whole datagram (bash's read would take one byte and drop the rest)
+  local reply i
+  for i in 1 2 3 4 5; do
+    { exec 3<>"/dev/udp/$BOARD_IP/$BOARD_CMD"; } 2>/dev/null || return 1
+    printf '%s' "$1" >&3 2>/dev/null
+    reply=$(timeout 0.5 dd bs=64 count=1 status=none <&3 2>/dev/null)
+    exec 3>&-
+    [ -n "$reply" ] && { echo "$reply"; return 0; }
+  done
+  return 1
+}
+
+check_board() {  # the board sends to PC_IP:BOARD_DATA (fixed in the firmware) and takes commands on BOARD_CMD
+  if ip -4 -o addr show 2>/dev/null | grep -q " $PC_IP/"; then
+    ok "network: this PC is $PC_IP (the board sends its packets here, port $BOARD_DATA)"
+  else
+    bad "network: this PC does not have $PC_IP, the address the board's firmware sends to (hotspot sadeghsurface)"
   fi
-  if [ ! -r "$BOARD" ] || [ ! -w "$BOARD" ]; then bad "board: no access to $BOARD (user in group dialout?)"; return; fi
-  local users
-  users=$(fuser "$BOARD" 2>/dev/null | xargs)
-  if [ -n "$users" ]; then bad "board: $BOARD is open in process $users ($(ps -o comm= -p "${users// /,}" | xargs))"; return; fi
-  ok "board: $BOARD present and free"
+  local r
+  if ! r=$(board_cmd status); then
+    bad "board: no reply from $BOARD_IP:$BOARD_CMD (board powered, on the hotspot sadeghsurface?)"
+    return
+  fi
+  case $r in
+    "ok off") ok "board: $BOARD_IP answers, vibrator off" ;;
+    "ok on")
+      if $DRY; then
+        warn "board: $BOARD_IP answers, vibrator ON (dry run: left as it is)"
+      elif r=$(board_cmd stop) && [ "$r" = "ok off" ]; then
+        ok "board: $BOARD_IP answers; its vibrator was on, switched off"
+      else
+        bad "board: vibrator on and the stop was not confirmed (press BOOT on the board)"
+      fi ;;
+    *) warn "board: $BOARD_IP answers \"$r\" (expected \"ok on\" / \"ok off\": the on/off firmware?)" ;;
+  esac
 }
 
 check_leftovers() {
@@ -239,7 +266,7 @@ report_model() {
       MODEL*) ok "model: ${line#MODEL }" ;;
       SESSION*) ok "last calibration ${line#SESSION }" ;;
       AGE*) awk -v a="${line#AGE }" 'BEGIN{exit !(a > 6)}' && warn "model older than 6 h: calibrate again if the sensors were taken off since" ;;
-      FORMAT*) [ "${line#FORMAT }" = "stiffness_projection/3" ] || warn "model is ${line#FORMAT }, not the hand model (format 3): calibrate again" ;;
+      FORMAT*) [ "${line#FORMAT }" = "stiffness_projection/4" ] || warn "model is ${line#FORMAT }, not the two-drive hand model of the biceps + forearm mounting (format 4): calibrate again" ;;
     esac
   done <<<"$out"
   echo "$out" | grep -q "validation PASS" || warn "the last calibration has no VALIDATION PASS"
@@ -250,7 +277,7 @@ report_model() {
 stop_leftovers() {  # robot programs first, then the rest; INT, then TERM
   local p sig
   for sig in INT INT TERM; do
-    for p in '(^|/)master_ti( |$)' '(^|/)slave_ti( |$)' '(^|/)perturbation( |$)' 'sensors\.py' 'MOSAIC\.Desktop' \
+    for p in '(^|/)master_ti( |$)' '(^|/)slave_ti( |$)' '(^|/)perturbation( |$)' 'MOSAIC\.Desktop' \
       'stiffness_sender\.py' 'tank_logger\.py' 'teleop_logger\.py'; do
       pkill -"$sig" -f "$p" 2>/dev/null
     done
@@ -260,11 +287,24 @@ stop_leftovers() {  # robot programs first, then the rest; INT, then TERM
   board_stop
 }
 
-board_stop() {  # vibrator off on the board itself, in case sensors.py did not get to it
+board_stop() {  # vibrator off over Wi-Fi, confirmed by the board's reply (the firmware has no time limit)
   $TEST && return
-  [ -e "$BOARD" ] || return
-  [ -n "$(fuser "$BOARD" 2>/dev/null)" ] && return
-  stty -F "$BOARD" 115200 raw -echo 2>/dev/null && printf 'stop\n' >"$BOARD" 2>/dev/null && echo "  vibrator: stop sent to $BOARD"
+  local r
+  if r=$(board_cmd stop) && [ "$r" = "ok off" ]; then
+    echo "  vibrator: off (board replied \"$r\")"
+  else
+    printf '  \033[31mVIBRATOR: no confirmation from %s\033[0m: press BOOT on the board or switch its supply off\n' "$BOARD_IP"
+  fi
+}
+
+board_vib() {  # start|stop, from the control pane
+  local r
+  if $TEST; then echo "[test] vibrator $1 (not sent)"; return; fi
+  if r=$(board_cmd "$1"); then
+    echo "vibrator: board replied \"$r\""
+  else
+    echo "vibrator: NO REPLY from $BOARD_IP$([ "$1" = stop ] && echo ": press BOOT on the board")"
+  fi
 }
 
 # panes carry their name in the pane option @name (programs can change the title, not this)
@@ -275,7 +315,7 @@ pane_busy() {  # a program runs in the pane (its shell is not in the foreground)
   [ -n "$id" ] && [ "$(tmux display -p -t "$id" '#{pane_current_command}' 2>/dev/null)" != "bash" ]
 }
 
-stop_pane() {  # name q|C-c seconds. q: "q" + Enter (sensors.py only). Never Enter to a robot program: before its
+stop_pane() {  # name q|C-c seconds. q: "q" + Enter. Never Enter to a robot program: before its
   # home move it waits for Enter and would start the move. If the program does not end in time, its process gets TERM.
   local name=$1 keys=$2 wait=${3:-10} id i
   id=$(pid_of "$name")
@@ -317,13 +357,11 @@ shutdown_session() {  # kind folder
   echo "ending the $kind session ..."
   if [ "$kind" = calibration ]; then
     stop_pane robot C-c 15
-    stop_pane sensors q
     stop_pane mosaic C-c
   else
     stop_pane master C-c
     stop_pane slave C-c 15
     stop_pane mosaic C-c
-    stop_pane sensors q
     stop_pane slave_tank C-c
     stop_pane master_tank C-c
     stop_pane teleop_logger C-c
@@ -345,28 +383,28 @@ checklist() {
   if [ "$1" = calibration ]; then
     file=$CAL/mosaic/session_calibration.json
     cat <<EOF
-CALIBRATION   (panes: sensors below, robot right, MOSAIC below it; click a pane to type in it)
+CALIBRATION   (panes: MOSAIC below, robot right; click a pane to type in it)
  Before: bench check on the laptop ended with VERDICT: BOTH PASS; Desk unlocked, FCI active; emergency stop in reach.
  1. MOSAIC window: File -> Open -> $file
  2. robot pane: hands off the handle, press Enter (home move); wait for "Ready".
- 3. MOSAIC Vibrator card: All, Apply to device (sensors pane: "vibrator ON").
+ 3. MOSAIC Vibrator card: select on, Start capture (MOSAIC pane: vibrator ON ... "ok on"); or on + Enter here.
  4. Trials in this order: empty, relaxed, medium, max (Effort card: select, Start capture; about 43 s each; rest a
     minute). Elbow on the support, upper arm forward, forearm up, hand holds the handle without pressing.
  5. After max: CHECK / VERDICT in the MOSAIC pane. GOOD: validation trials relaxed, medium, max -> VALIDATION.
  6. q + Enter here ends the session (robot program, vibrator, MOSAIC; logs and results into the session folder).
- Here: q = end, v = vibrator off now, s = status, Enter = this list.
+ Here: on / off = vibrator, q = end, s = status, Enter = this list.
 EOF
   else
     file=$CAL/mosaic/session_run.json
     cat <<EOF
 TELEOPERATION   (click a pane to type in it; the loggers are in window 1: Ctrl+b then n switches windows)
  Before: model from today's calibration with VALIDATION PASS; Desk unlocked, FCI active; emergency stop in reach.
- 1. MOSAIC window: File -> Open -> $file; Vibrator card: All, Apply to device.
+ 1. MOSAIC window: File -> Open -> $file. Vibrator card: select on, Start capture (or on + Enter here).
  2. Session card: relaxed, Start capture, 5 s relaxed, Stop capture; then tense the same way (direction of each pair).
  3. slave pane: press Enter (home move). master pane: the command is typed, press Enter to start master_ti; switch on
     the VIRTUOSE power button (force feedback) and release the deadman once.
  4. q + Enter here ends the session (master, slave, MOSAIC, vibrator; logs into the session folder).
- Here: q = end, v = vibrator off now, s = status, Enter = this list.
+ Here: on / off = vibrator, q = end, s = status, Enter = this list.
 EOF
   fi
 }
@@ -391,7 +429,8 @@ control() {  # kind folder  (runs in the control pane)
       q)
         read -r -p "end the session and stop the robot programs? [y/N] " cmd || cmd=y
         [[ $cmd == [yY]* ]] && break ;;
-      v) tmux send-keys -t "$(pid_of sensors)" off Enter && echo "vibrator off sent" ;;
+      on) board_vib start ;;
+      off | v) board_vib stop ;;
       s)
         tmux list-panes -s -t "$TS" -F '  #{@name}: #{pane_current_command}'
         $TEST || ours | sed 's/^/  /' ;;
@@ -433,7 +472,7 @@ start_session() {
     echo
     echo "- fr3-hand-stiffness-perturbation: $(git -C "$CAL" log -1 --format='%h %s' 2>/dev/null)"
     echo "- tele-impedance: $(git -C "$TI" log -1 --format='%h %s' 2>/dev/null)"
-    echo "- robot $ROBOT_IP, board $BOARD, MOSAIC $(mosaic_tfm)"
+    echo "- robot $ROBOT_IP, board $BOARD_IP (Wi-Fi, packets to $PC_IP:$BOARD_DATA), MOSAIC $(mosaic_tfm)"
     echo "- model before: $(python3 -c "import json,sys; m=json.load(open(sys.argv[1])); print(m.get('format'), (m.get('fit') or {}).get('date'))" "$DIR/model/before.json" 2>/dev/null || echo none)"
     $TEST && echo "- TEST RUN with stand-in programs"
     echo
@@ -441,10 +480,9 @@ start_session() {
     echo
   } >"$DIR/session.md"
 
-  local sens robot mosaic slave master
+  local robot slave master
   local mosaic_cmd="cd '$MOSAIC' && $(dotnet_env) $DOTNET run --no-build --project MOSAIC.Desktop -f $(mosaic_tfm)"
-  sens="cd '$CAL' && python3 sensors.py --port $BOARD --out '$DIR/sensors'"
-  if $TEST; then sens=$(fake sensors q); mosaic_cmd=$(fake MOSAIC C-c); fi
+  $TEST && mosaic_cmd=$(fake MOSAIC C-c)
 
   tmux new-session -d -s "$TS" -x 240 -y 64 -n main "bash --noprofile --norc"
   tmux set -t "$TS" mouse on
@@ -456,27 +494,22 @@ start_session() {
   tmux pipe-pane -t "$TS:main.0" -o "cat >> '$DIR/panes/control.log'"
   local flags=""
   $TEST && flags+=" --test"
-  tmux send-keys -t "$TS:main.0" -l "clear; THESIS_DIR='$THESIS' SESSIONS_DIR='$SESSIONS' BOARD_PORT='$BOARD' ROBOT_IP='$ROBOT_IP' DOTNET='$DOTNET' exec bash '$HERE/session.sh' control$flags"
+  tmux send-keys -t "$TS:main.0" -l "clear; THESIS_DIR='$THESIS' SESSIONS_DIR='$SESSIONS' BOARD_IP='$BOARD_IP' ROBOT_IP='$ROBOT_IP' DOTNET='$DOTNET' exec bash '$HERE/session.sh' control$flags"
   tmux send-keys -t "$TS:main.0" Enter
   tmux split-window -h -t "$TS:main.0" "bash --noprofile --norc"     # right: .1
   tmux split-window -v -t "$TS:main.0" "bash --noprofile --norc"     # left bottom: .1, right moves to .2
+  pane "$TS:main.1" mosaic "$mosaic_cmd"
   if [ "$KIND" = calibration ]; then
     robot="cd '$CAL' && ./perturbation $ROBOT_IP --out '$DIR/robot'"
     $TEST && robot=$(fake perturbation C-c)
-    tmux split-window -v -t "$TS:main.2" "bash --noprofile --norc"   # right bottom: .3
-    pane "$TS:main.1" sensors "$sens"
     pane "$TS:main.2" robot "$robot"
-    pane "$TS:main.3" mosaic "$mosaic_cmd"
   else
     slave="cd '$TI/SlaveTeleImpedance' && ./slave_ti $ROBOT_IP"
     master="cd '$TI/MasterTeleImpedance' && ./master_ti"
     $TEST && { slave=$(fake slave_ti C-c); master=$(fake master_ti C-c); }
     tmux split-window -v -t "$TS:main.2" "bash --noprofile --norc"   # right bottom: .3
-    tmux split-window -v -t "$TS:main.1" "bash --noprofile --norc"   # left bottom split: .2, right moves to .3/.4
-    pane "$TS:main.1" sensors "$sens"
-    pane "$TS:main.2" mosaic "$mosaic_cmd"
-    pane "$TS:main.3" slave "$slave"
-    pane "$TS:main.4" master "$master" typed
+    pane "$TS:main.2" slave "$slave"
+    pane "$TS:main.3" master "$master" typed
     tmux new-window -d -t "$TS:1" -n loggers "bash --noprofile --norc"
     tmux set -w -t "$TS:loggers" pane-border-status top
     tmux set -w -t "$TS:loggers" pane-border-format ' #{@name} '
@@ -529,7 +562,7 @@ case $KIND in
       check_robot
       check_board
       check_leftovers
-      if [ "$KIND" = calibration ]; then check_ports 50500 50601 50900 50910; else check_ports 50500 50601 4500 11061 11062; fi
+      if [ "$KIND" = calibration ]; then check_ports "$BOARD_DATA" 11003 11042 50900 50910; else check_ports "$BOARD_DATA" 11003 11042 4500 11061 11062; fi
       [ "$KIND" = teleop ] && report_model
     fi
     if [ "$FAILS" -gt 0 ]; then

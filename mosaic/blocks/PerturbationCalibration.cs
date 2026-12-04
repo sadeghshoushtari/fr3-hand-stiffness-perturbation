@@ -98,7 +98,7 @@ public sealed class PerturbationCalibration : BaseBlock
                     opt.Features = v.Select(pair => pair.Split(',', StringSplitOptions.TrimEntries)
                         .Select(i => (int)Num(i)).ToArray()).ToArray();
                     if (opt.Features.Length != 2)
-                        throw new ArgumentException("[PerturbationCalibration] features needs <biceps>;<triceps>");
+                        throw new ArgumentException("[PerturbationCalibration] features needs <biceps>;<forearm>");
                     break;
                 case "drive_hz": opt.DriveHz = Num(value); break;
                 case "spacing_m": opt.SpacingM = Num(value); break;

@@ -5,15 +5,32 @@
     "DesiredRate": 50,
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
   },
+  "BicepsDelay": {
+    "Type": "CrossCorrelation",
+    "Inputs": ["Board"],
+    "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:1:0"],
+    "DesiredRate": 50
+  },
   "ForearmDelay": {
     "Type": "CrossCorrelation",
     "Inputs": ["Board"],
-    "Params": ["Lags:1:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:1:0"],
+    "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:3:2"],
     "DesiredRate": 50
   },
+  "Sensors": {
+    "Type": "Joiner",
+    "Inputs": ["BicepsDelay", "ForearmDelay"],
+    "Params": ["timerBlockName:BicepsDelay"]
+  },
   "Vibrator": {
-    "Type": "CommandSender",
-    "Params": ["192.168.137.50", "50601"]
+    "Type": "Trigger",
+    "Params": ["on:1", "off:0"]
+  },
+  "VibratorSwitch": {
+    "Type": "VibratorSwitch",
+    "Inputs": ["Vibrator"],
+    "Params": ["192.168.137.50", "50601"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
   },
   "IMU3Reading": {
     "Type": "UDPClient",
@@ -47,7 +64,7 @@
   },
   "Stiffness": {
     "Type": "StiffnessProjection",
-    "Inputs": ["ForearmDelay", "IMU", "Session"],
+    "Inputs": ["Sensors", "IMU", "Session"],
     "Params": ["/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/stiffness_projection.json", "imu:IMU", "session:Session"],
     "DesiredRate": 5,
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"

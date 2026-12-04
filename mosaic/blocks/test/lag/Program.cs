@@ -8,7 +8,8 @@ using MOSAIC.Models.Elastography;
 // Lag input of the projection (sensor reader = MOSAIC UDPClient -> CrossCorrelation, sweep firmware of 2026-12-01):
 // 1. conversion of a delay in samples to the phase at the reference frequency, and the vectors without a delay;
 // 2. calibration with the core: trials empty, relaxed, medium, max with a simulated hand and delay, fit, model file;
-//    delay rising with effort (forearm 12-01: relaxed 7, max 18 samples) and falling with effort;
+//    delay rising with effort (forearm 12-01: relaxed 7, max 18 samples), falling with effort, and crossing zero
+//    (biceps 12-03 with Lags:-36:36: relaxed -16, max +5 samples);
 // 3. the fitted model file read back and run: sigma 0 at relaxed, 1 at max, 0 beyond relaxed (no wrap), held vector
 //    without a delay, commands rising with the delay.
 // Only the second pair is read (features -1;0, single triceps), as with one CrossCorrelation block.
@@ -29,6 +30,8 @@ var idx = new StiffnessProjectionModel.IndexDefinition
 };
 var p7 = StiffnessProjectionModel.PhaseOf(idx, 1, new[] { 7.0, 50.0 / 7, 0 });
 Check("lag 7 samples", p7 is double v7 && Math.Abs(v7 - 27.659) < 1e-3, $"{p7:F3} deg (expected 360 * 45 * 7 / 4100 = 27.659)");
+var pNeg = StiffnessProjectionModel.PhaseOf(idx, 1, new[] { -16.0, 0, 0 });
+Check("negative lag -16 samples", pNeg is double vn && Math.Abs(vn + 63.220) < 1e-3, $"{pNeg:F3} deg (expected -63.220)");
 Check("lag 0 (no usable peak)", StiffnessProjectionModel.PhaseOf(idx, 1, new[] { 0.0, 0, 0 }) is null, "no phase");
 Check("NaN lag", StiffnessProjectionModel.PhaseOf(idx, 1, new[] { double.NaN, 0, 0 }) is null, "no phase");
 Check("pair not read (-1)", StiffnessProjectionModel.PhaseOf(idx, 0, new[] { 7.0, 0, 0 }) is null, "no phase");
@@ -45,10 +48,12 @@ foreach (var (label, lags) in new[]
          {
              ("delay rises with effort", new Dictionary<double, double> { [-1] = 7, [0] = 7, [0.5] = 12, [1] = 18 }),
              ("delay falls with effort", new Dictionary<double, double> { [-1] = 18, [0] = 18, [0.5] = 12, [1] = 7 }),
+             // biceps pair of 12-03 (clip B, Channels:3:2, Lags:-36:36): -16 samples relaxed, +5 at max
+             ("delay crosses zero with effort", new Dictionary<double, double> { [-1] = -16, [0] = -16, [0.5] = -5, [1] = 5 }),
          })
 {
     Console.WriteLine($"--- {label}");
-    string path = Path.Combine(Path.GetTempPath(), $"lagcheck_{(lags[1] > lags[0] ? "up" : "down")}.json");
+    string path = Path.Combine(Path.GetTempPath(), $"lagcheck_{label.Replace(' ', '_')}.json");
     File.Delete(path);
     var log = new List<string>();
     var core = new PerturbationCalibrationCore(new PerturbationCalibrationCore.Options
@@ -105,7 +110,7 @@ foreach (var (label, lags) in new[]
     Check("window", ix.WindowHighDeg.All(w => w == StiffnessProjectionModel.LagWindowHighDeg), $"{ix.WindowHighDeg[0]}, {ix.WindowHighDeg[1]} deg");
     double[] Run(double lag) => m.Step(new[] { lag, 0.0, 0.0 });
     var rel = Run(lags[0]); var mid = Run(lags[0.5]); var max = Run(lags[1]);
-    double beyond = Math.Clamp(lags[0] - (lags[1] - lags[0]), 1, 36);  // past relaxed, the other way (search 1..36)
+    double beyond = Math.Clamp(lags[0] - (lags[1] - lags[0]), -36, 36);  // past relaxed, the other way (search -36..36)
     var past = Run(beyond);
     var held = Run(0.0);
     Check("sigma relaxed / medium / max", rel[8] < 0.05 && mid[8] > 0.2 && mid[8] < 0.8 && Math.Abs(max[8] - 1.0) < 0.05,

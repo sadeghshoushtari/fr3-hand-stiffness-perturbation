@@ -41,12 +41,13 @@ namespace MOSAIC.Models.Elastography;
 /// direction per pair = the sign for which the index (<see cref="StiffnessProjectionModel.WrapIndexDeg"/>) rises with
 /// the effort code over the trials; index per trial, scale = its largest value, sigma = max(index, 0) / scale;
 /// then the model (<see cref="Options.ModelKind"/>):
-///   hand (default, model file format 3, <see cref="HandModel"/>): drive d = mean sigma per trial; the 4 parameters
+///   hand (default, model file format 4, <see cref="HandModel"/>): the trial's two indices drive the muscle groups and
+///     the wrist joints with the weights of the hand model (pairs <see cref="Options.Pairs"/>); the 4 parameters
 ///     (a0, b, s_w, c_r) fitted with <see cref="StiffnessFit.FitHand"/> to the reduced translational and rotational
 ///     stiffness of each trial (K - K_empty, K_rot - K_rot,empty), the model being what this robot measures (flange
 ///     as reference point, <see cref="Options.HandleOffsetM"/>; the other degrees of freedom held by the robot springs
 ///     seen during the captures). Commands: the operator's reduced translational and rotational stiffness of the
-///     projection at the mean drive of the relaxed and of the max trials span the slave's range.
+///     projection at the mean indices of the relaxed and of the max trials span the slave's range.
 ///   groups (format 2): (a_g, b_g) fitted with <see cref="StiffnessFit.Fit"/>; commands: the overall translational and
 ///     rotational stiffness of each trial (mean of the diagonal) fitted as c0 + c1 * mean sigma, the line at the
 ///     relaxed and the max trials mapped onto the slave's range (StiffnessProjectionModel.CommandMap).
@@ -77,7 +78,10 @@ public sealed class PerturbationCalibrationCore
         /// </summary>
         public string IndexInput { get; set; } = StiffnessProjectionModel.InputCosSin;
         public double SampleRateHz { get; set; } = StiffnessProjectionModel.DefaultSampleRateHz;
-        /// <summary>Feature indices per pair (biceps, triceps); null = the defaults of the input (cossin: 8,9 and
+        /// <summary>Names of the two sensor pairs of the hand model (index keys of the model file): biceps and inner
+        /// forearm since the 12-01 mounting.</summary>
+        public string[] Pairs { get; set; } = (string[])HandModel.DefaultPairs.Clone();
+        /// <summary>Feature indices per pair (biceps, forearm); null = the defaults of the input (cossin: 8,9 and
         /// 10,11; lag: 0 and 3, two CrossCorrelation summaries joined).</summary>
         public int[][]? Features { get; set; }
         public double DriveHz { get; set; } = 45.0;
@@ -91,7 +95,7 @@ public sealed class PerturbationCalibrationCore
         public double[] RotationCommandRange { get; set; } =
             (double[])StiffnessProjectionModel.SlaveRotationRange.Clone();     // Nm/rad
         public int MinCycles { get; set; } = 3;
-        /// <summary>"hand" (format 3, both commands from the projection) or "groups" (format 2).</summary>
+        /// <summary>"hand" (format 4, both commands from the projection) or "groups" (format 2).</summary>
         public string ModelKind { get; set; } = "hand";
         /// <summary>Hand model: "mean" (mean of the diagonal) or "volume" (cube root of the determinant).</summary>
         public string Reduction { get; set; } = "mean";
@@ -482,7 +486,7 @@ public sealed class PerturbationCalibrationCore
                 : $"K diag {k[0, 0]:F0} {k[1, 1]:F0} {k[2, 2]:F0} N/m")
             + (rotCycles.Count == 0 ? "" : kRot is null ? $", {rotCycles.Count} turns, NO rotational stiffness"
                 : $", {rotCycles.Count} turns, K_rot diag {kRot[0, 0]:F1} {kRot[1, 1]:F1} {kRot[2, 2]:F1} Nm/rad")
-            + $", phase biceps {Deg(trial.Phase[0])} ({trial.PhaseCounts[0]} of {trial.Packets}), triceps "
+            + $", phase {PairName(0)} {Deg(trial.Phase[0])} ({trial.PhaseCounts[0]} of {trial.Packets}), {PairName(1)} "
             + $"{Deg(trial.Phase[1])} ({trial.PhaseCounts[1]} of {trial.Packets})");
         if (FittedModel is not null)
         {
@@ -512,7 +516,7 @@ public sealed class PerturbationCalibrationCore
             int src = _o.SingleIndex is null ? p : StiffnessProjectionModel.PairIndex(_o.SingleIndex);
             if (trial.Phase[src] is not double ph)
             {
-                Log($"validation trial {trial.Number}: no {StiffnessProjectionModel.Pairs[src]} phase, no prediction");
+                Log($"validation trial {trial.Number}: no {PairName(src)} phase, no prediction");
                 return;
             }
             double raw = StiffnessProjectionModel.RawIndex(model.Index, src, ph);
@@ -563,16 +567,15 @@ public sealed class PerturbationCalibrationCore
             + $"{pred[0, 0]:F0} {pred[1, 1]:F0} {pred[2, 2]:F0} N/m, relative error {err:F2}");
     }
 
-    /// <summary>Validation with the hand model: drive of the trial; translational and rotational stiffness the robot
+    /// <summary>Validation with the hand model: indices of the trial; translational and rotational stiffness the robot
     /// measured vs what the model says it would measure; slave commands predicted vs from the measurement.</summary>
     private void ValidateHand(Trial trial, StiffnessProjectionModel model, HandModel hand, double[] sigma)
     {
-        double d = StiffnessProjectionModel.Drive(sigma);
-        var predicted = hand.Measured(d);  // session posture, as the fit
-        var op = hand.Scalars(d);
+        var predicted = hand.Measured(sigma);  // session posture, as the fit
+        var op = hand.Scalars(sigma);
         if (predicted is not { } pm || op is not { } o)
         {
-            Log($"validation trial {trial.Number}: model not positive definite at drive {d:F2}");
+            Log($"validation trial {trial.Number}: model not positive definite at sigma {sigma[0]:F2} {sigma[1]:F2}");
             return;
         }
         var meas = Minus(trial.K!, _kEmpty);
@@ -595,7 +598,7 @@ public sealed class PerturbationCalibrationCore
         _validation[trial.Number] = new Validation(pm.T, meas, err, tMeas, tPred, tCmd, rMeas, rPred, rCmd, tFromMeas,
             rFromMeas);
         string F(double? v, string f) => v is double x && double.IsFinite(x) ? x.ToString(f, CultureInfo.InvariantCulture) : "none";
-        Log($"validation trial {trial.Number} ({Label(trial.Code)}): drive {d:F2}; translation measured {F(tMeas, "F0")} "
+        Log($"validation trial {trial.Number} ({Label(trial.Code)}): sigma {PairName(0)} {sigma[0]:F2}, {PairName(1)} {sigma[1]:F2}; translation measured {F(tMeas, "F0")} "
             + $"N/m, model {F(tPred, "F0")} N/m ({RelDiff(tPred, tMeas)}); rotation measured {F(rMeas, "F1")} Nm/rad, "
             + $"model {F(rPred, "F1")} Nm/rad" + (rMeas is double rm1 ? $" ({RelDiff(rPred, rm1)})" : "")
             + $"; slave commands translation {F(tCmd, "F0")} N/m (from the measurement {F(tFromMeas, "F0")}), rotation "
@@ -698,7 +701,7 @@ public sealed class PerturbationCalibrationCore
                 .Where(t => t.Code >= strongest - 1e-9 && t.Phase[p] is not null).Select(t => t.Phase[p]!.Value));
             if (rel is null)
             {
-                msg.Add($"{StiffnessProjectionModel.Pairs[p]}: no relaxed phase");
+                msg.Add($"{PairName(p)}: no relaxed phase");
                 continue;
             }
             index.RelaxedPhaseDeg[p] = rel.Value;
@@ -706,7 +709,7 @@ public sealed class PerturbationCalibrationCore
                 >= StiffnessProjectionModel.MinDirectionChangeDeg)
                 index.Direction[p] = TrendDirection(muscle.Where(t => t.Phase[p] is not null)
                     .Select(t => (t.Code, t.Phase[p]!.Value)).ToList(), rel.Value, index.WindowHighDeg[p]);
-            msg.Add($"{StiffnessProjectionModel.Pairs[p]}: relaxed {rel.Value:F1} deg, strongest {Deg(tense)}, "
+            msg.Add($"{PairName(p)}: relaxed {rel.Value:F1} deg, strongest {Deg(tense)}, "
                     + $"direction {index.Direction[p]:+0;-0}");
         }
         Log("fit: " + string.Join("; ", msg));
@@ -733,14 +736,14 @@ public sealed class PerturbationCalibrationCore
         {
             index.Scale[p] = Math.Max(raw.Max(r => r[p]), 1e-9);
             if (index.Scale[p] <= 1e-9)
-                Log($"fit: warning, the {StiffnessProjectionModel.Pairs[p]} index never rises above relaxed");
+                Log($"fit: warning, the {PairName(p)} index never rises above relaxed");
         }
         // the trials' indices above use the default window; the run uses a window fitted to the calibrated change
         // (lag input: a delay never wraps, the window stays -180..180 deg)
         if (!lag)
             for (int p = 0; p < 2; p++)
                 index.WindowHighDeg[p] = StiffnessProjectionModel.WindowHighFromScale(index.Scale[p]);
-        Log($"fit: index scale biceps {index.Scale[0]:F1} deg, triceps {index.Scale[1]:F1} deg; window "
+        Log($"fit: index scale {PairName(0)} {index.Scale[0]:F1} deg, {PairName(1)} {index.Scale[1]:F1} deg; window "
             + $"{index.WindowHighDeg[0] - 360:F0}..{index.WindowHighDeg[0]:F0} and "
             + $"{index.WindowHighDeg[1] - 360:F0}..{index.WindowHighDeg[1]:F0} deg");
         if (_o.ModelKind != "groups")
@@ -811,14 +814,19 @@ public sealed class PerturbationCalibrationCore
         return model;
     }
 
-    /// <summary>Fit of the hand model (format 3): see the class remarks.</summary>
+    private string PairName(int p) => _legacyPairs ? HandModel.Pairs3[p] : _o.Pairs[p];
+
+    /// <summary>Replay of a session from before format 4 (biceps and triceps pairs): the hand model drives every group
+    /// and wrist joint with the mean of the two indices, as format 3 did.</summary>
+    private bool _legacyPairs;
+
+    /// <summary>Fit of the hand model (format 4): see the class remarks.</summary>
     private StiffnessProjectionModel FitHand(List<Trial> usable, List<double[]> sigmas,
         StiffnessProjectionModel.IndexDefinition index, double[,] kEmpty, int emptyCount)
     {
         var fitted = Trials.Where(t => !_validationTrials.Contains(t.Number)).ToList();
         _kRotEmpty = MeanMatrix(fitted.Where(t => t.Code < -0.5 && t.KRot is not null).Select(t => t.KRot!).ToList());
-        var drives = sigmas.Select(StiffnessProjectionModel.Drive).ToList();
-        var trials = usable.Select((t, i) => new HandTrial(drives[i], Minus(t.K!, kEmpty),
+        var trials = usable.Select((t, i) => new HandTrial((double[])sigmas[i].Clone(), Minus(t.K!, kEmpty),
             t.KRot is null ? null : Minus(t.KRot, _kRotEmpty))).ToList();
         var cycles = fitted.SelectMany(t => t.Cycles).ToList();
         double Hold(bool rotation, double fallback)
@@ -827,11 +835,16 @@ public sealed class PerturbationCalibrationCore
             return h.Count > 0 ? h.Average() : fallback;
         }
         double holdT = Hold(true, HandModel.RobotTranslationHold), holdR = Hold(false, HandModel.RobotRotationHold);
-        var hand = new HandModel(_arm, _o.UpperArmDeg, _o.ElbowDeg, null, _o.Reduction, _o.HandleOffsetM, holdT, holdR);
+        var hand = _legacyPairs
+            ? new HandModel(_arm, _o.UpperArmDeg, _o.ElbowDeg, null, _o.Reduction, _o.HandleOffsetM, holdT, holdR,
+                groups: HandModel.DefaultGroups(_arm, HandModel.EqualInput), pairs: HandModel.Pairs3,
+                wristInput: HandModel.WristJoints.Select(_ => (double[])HandModel.EqualInput.Clone()).ToArray())
+            : new HandModel(_arm, _o.UpperArmDeg, _o.ElbowDeg, null, _o.Reduction, _o.HandleOffsetM, holdT, holdR,
+                pairs: _o.Pairs);
         var res = StiffnessFit.FitHand(hand, trials, null, _o.Ridge);
         hand.SetParameters(res.Parameters);
         string Inv(double v, string f) => v.ToString(f, CultureInfo.InvariantCulture);
-        Log($"fit: hand model (format 3), reduction {hand.Reduction}, ridge {_o.Ridge:G3}, handle offset "
+        Log($"fit: hand model (format 4, pairs {PairName(0)} and {PairName(1)}), reduction {hand.Reduction}, ridge {_o.Ridge:G3}, handle offset "
             + $"[{Fmt(hand.HandleOffset, 1)}] m, robot holds {holdT:F0} N/m and {holdR:F1} Nm/rad"
             + (_o.ImuPosture ? "; all trials at the session posture (the hand model does not use the trial IMU postures yet)" : ""));
         Log($"fit: a0 {Inv(res.Parameters[0], "G4")}, b {Inv(res.Parameters[1], "G4")}, s_w {Inv(res.Parameters[2], "G4")}, "
@@ -840,9 +853,9 @@ public sealed class PerturbationCalibrationCore
         foreach (int ch in new[] { 0, 1 })
         {
             var rows = res.Rows.Where(r => r.Channel == ch).ToList();
-            Log($"fit: {(ch == 0 ? "translation" : "rotation")} per trial (drive: measured / model {(ch == 0 ? "N/m" : "Nm/rad")}) "
+            Log($"fit: {(ch == 0 ? "translation" : "rotation")} per trial (sigma {PairName(0)}/{PairName(1)}: measured / model {(ch == 0 ? "N/m" : "Nm/rad")}) "
                 + (rows.Count == 0 ? "no trial" : string.Join(", ", rows.Select(r =>
-                    $"{drives[r.Trial]:F2}: {Inv(r.Measured, ch == 0 ? "F0" : "F1")} / "
+                    $"{sigmas[r.Trial][0]:F2}/{sigmas[r.Trial][1]:F2}: {Inv(r.Measured, ch == 0 ? "F0" : "F1")} / "
                     + Inv(r.Measured * Math.Exp(r.LogError), ch == 0 ? "F0" : "F1")))));
         }
         if (res.Skipped.Count > 0)
@@ -851,22 +864,24 @@ public sealed class PerturbationCalibrationCore
         if (!trials.Any(t => t.Rotation is not null))
             Log("fit: no trial has a rotational stiffness: s_w and c_r stay near the prior");
 
-        double MeanDrive(Func<double, bool> code, double fallback)
+        // mean indices of the relaxed and of the max trials (fallback: the trials with the lowest and the highest sum)
+        double[] MeanSigma(Func<double, bool> code, Func<List<double[]>, double[]> fallback)
         {
-            var ds = Enumerable.Range(0, usable.Count).Where(i => code(usable[i].Code)).Select(i => drives[i]).ToList();
-            return ds.Count > 0 ? ds.Average() : fallback;
+            var ss = Enumerable.Range(0, usable.Count).Where(i => code(usable[i].Code)).Select(i => sigmas[i]).ToList();
+            return ss.Count > 0 ? new[] { ss.Average(s => s[0]), ss.Average(s => s[1]) } : fallback(sigmas);
         }
-        double dLow = MeanDrive(c => Math.Abs(c) < 1e-6, drives.Min()), dHigh = MeanDrive(c => c > 0.999, drives.Max());
+        var sLow = MeanSigma(c => Math.Abs(c) < 1e-6, s => s.MinBy(v => v[0] + v[1])!);
+        var sHigh = MeanSigma(c => c > 0.999, s => s.MaxBy(v => v[0] + v[1])!);
         var model = new StiffnessProjectionModel(hand, index);
-        if (hand.Scalars(dLow) is { } lo && hand.Scalars(dHigh) is { } hi)
+        if (hand.Scalars(sLow) is { } lo && hand.Scalars(sHigh) is { } hi)
         {
             var rt = _o.TranslationCommandRange;
             var rr = _o.RotationCommandRange;
             model.TranslationCommand = new StiffnessProjectionModel.CommandMap(0, 0, rt[0], rt[1], lo.T, hi.T);
             model.RotationCommand = new StiffnessProjectionModel.CommandMap(0, 0, rr[0], rr[1], lo.R, hi.R);
-            Log($"fit: translation command: operator {lo.T:F0}-{hi.T:F0} N/m (projection at drive {dLow:F2} and "
-                + $"{dHigh:F2}) mapped onto {rt[0]}-{rt[1]} N/m; rotation command: operator {lo.R:F1}-{hi.R:F1} Nm/rad "
-                + $"mapped onto {rr[0]}-{rr[1]} Nm/rad" + (hi.T <= lo.T ? "; WARNING: no span (max drive not above relaxed), "
+            Log($"fit: translation command: operator {lo.T:F0}-{hi.T:F0} N/m (projection at sigma {sLow[0]:F2}/{sLow[1]:F2} and "
+                + $"{sHigh[0]:F2}/{sHigh[1]:F2}) mapped onto {rt[0]}-{rt[1]} N/m; rotation command: operator {lo.R:F1}-{hi.R:F1} Nm/rad "
+                + $"mapped onto {rr[0]}-{rr[1]} Nm/rad" + (hi.T <= lo.T || hi.R <= lo.R ? "; WARNING: no span (max indices not above relaxed), "
                 + "the commands stay at the minimum" : ""));
         }
         else
@@ -885,12 +900,14 @@ public sealed class PerturbationCalibrationCore
             ["iterations"] = res.Iterations,
             ["stiffness_trials"] = trials.Count,
             ["empty_trials"] = emptyCount,
-            ["drive_relaxed"] = dLow,
-            ["drive_max"] = dHigh,
+            ["pairs"] = new JsonArray(hand.PairNames.Select(n => (JsonNode)n).ToArray()),
+            ["sigma_relaxed"] = new JsonArray(sLow[0], sLow[1]),
+            ["sigma_max"] = new JsonArray(sHigh[0], sHigh[1]),
             ["log_error"] = new JsonArray(res.Rows.Select(r => (JsonNode)new JsonObject
             {
                 ["trial"] = usable[r.Trial].Number, ["channel"] = r.Channel == 0 ? "translation" : "rotation",
-                ["drive"] = drives[r.Trial], ["measured"] = r.Measured, ["log_error"] = r.LogError,
+                ["sigma"] = new JsonArray(sigmas[r.Trial][0], sigmas[r.Trial][1]), ["measured"] = r.Measured,
+                ["log_error"] = r.LogError,
             }).ToArray()),
         };
         model.Save(_o.ModelPath);
@@ -940,8 +957,9 @@ public sealed class PerturbationCalibrationCore
     /// circular standard deviations of the relaxed and max trials), with the medium trial between relaxed and max; the
     /// robot-measured overall stiffness (mean of the diagonal of K - K_empty) rising from relaxed over medium to max.
     /// Verdict GOOD, WEAK (a medium trial out of order) or REDO, with what to do.</summary>
-    public static CheckReport CheckTrials(IReadOnlyList<Trial> fitTrials)
+    public static CheckReport CheckTrials(IReadOnlyList<Trial> fitTrials, IReadOnlyList<string>? pairs = null)
     {
+        pairs ??= HandModel.DefaultPairs;
         var lines = new List<string>();
         var actions = new List<string>();
         int worst = 0;
@@ -955,7 +973,7 @@ public sealed class PerturbationCalibrationCore
         var medium = muscle.Where(t => t.Code > 1e-9 && t.Code < strongest - 1e-9).ToList();
         for (int p = 0; p < 2; p++)
         {
-            string name = p == 0 ? "biceps (clip A)" : "triceps (clip B)", clip = p == 0 ? "clip A" : "clip B";
+            string name = $"{pairs[p]} pair", clip = $"the {pairs[p]} pair";
             var lost = muscle.FirstOrDefault(t => PhaseShare(t, p) < CheckMinPhaseShare);
             if (lost is not null)
             {
@@ -1035,7 +1053,7 @@ public sealed class PerturbationCalibrationCore
 
     private void LogCheck()
     {
-        _check = CheckTrials(Trials.Where(t => !_validationTrials.Contains(t.Number)).ToList());
+        _check = CheckTrials(Trials.Where(t => !_validationTrials.Contains(t.Number)).ToList(), new[] { PairName(0), PairName(1) });
         foreach (var line in _check.Lines)
             Log("CHECK " + line);
         Log($"VERDICT: {_check.Verdict} - " + _check.Verdict switch
@@ -1167,7 +1185,11 @@ public sealed class PerturbationCalibrationCore
         if (session.TryGetProperty("model", out var m) && m.ValueKind == JsonValueKind.Object
             && m.TryGetProperty("index", out var ix) && ix.TryGetProperty("direction", out var dir)
             && dir.ValueKind == JsonValueKind.Object)
-            _replayDirection = StiffnessProjectionModel.Pairs.Select(p => dir.GetProperty(p).GetDouble()).ToArray();
+        {
+            _legacyPairs = !dir.TryGetProperty(_o.Pairs[1], out _) && dir.TryGetProperty(HandModel.Pairs3[1], out _);
+            var names = _legacyPairs ? HandModel.Pairs3 : _o.Pairs;  // sessions before format 4: biceps, triceps
+            _replayDirection = names.Select(p => dir.GetProperty(p).GetDouble()).ToArray();
+        }
         bool fitted = false;
         foreach (var t in session.GetProperty("trials").EnumerateArray())
         {

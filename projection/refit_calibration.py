@@ -4,7 +4,7 @@
         [--ridge 0.3]
 
 Input: session files of the PerturbationCalibration block (trials with K, K_rot and pair phases; the model it fitted,
-for the index definition). Per trial: drive d = mean sigma (index of the session model), measured translational and
+for the index definition). Per trial: the two indices (index of the session model; d = their mean for the straight line), measured translational and
 rotational stiffness (empty-handle trial subtracted) reduced to one number each. Printed per session:
   - the fit on the session's fitting trials (those before the first validation trial, or all), parameters and the
     measured vs modelled scalars of every trial (modelled = what the robot would measure, hand_model.measured_blocks);
@@ -19,7 +19,7 @@ import json
 import numpy as np
 
 import mosaic_export as mx
-from hand_model import RIDGE, HandModel, drive, reduce
+from hand_model import EQUAL_INPUT, GROUPS3, RIDGE, WRIST_JOINTS, HandModel, reduce
 
 NAMES = ("translation", "rotation")
 
@@ -31,8 +31,9 @@ def sym(m):
 
 def sigma(model, phases):
     idx = model["index"]
+    pairs = mx.pairs_of(model)
     out = {}
-    for p, v in zip(mx.PAIRS, phases):
+    for p, v in zip(pairs, phases):
         if v is None:
             return None
         d = (idx.get("direction") or {}).get(p, -1.0)
@@ -40,8 +41,8 @@ def sigma(model, phases):
         raw = mx.raw_index(v, idx["relaxed_phase_deg"][p], idx, d, hi)
         out[p] = min(max(raw, 0.0) / idx["scale"][p], idx["sigma_max"])
     if idx.get("single_index"):
-        out = {p: out[idx["single_index"]] for p in mx.PAIRS}
-    return out
+        out = {p: out[idx["single_index"]] for p in pairs}
+    return [out[p] for p in pairs]
 
 
 def trials_of(session):
@@ -58,7 +59,7 @@ def trials_of(session):
         if s is None:
             continue
         out.append({"n": t["number"], "code": t["code"], "validation": t.get("validation") is not None,
-                    "d": drive(s), "Kt": sym(t["K"]) - k_e, "Kr": sym(t["K_rot"]) - r_e if t.get("K_rot") else None})
+                    "s": s, "d": 0.5 * (s[0] + s[1]), "Kt": sym(t["K"]) - k_e, "Kr": sym(t["K_rot"]) - r_e if t.get("K_rot") else None})
     return out
 
 
@@ -72,9 +73,18 @@ def line_predict(train, x, ch, reduction):
     return float(c0 + c1 * x)
 
 
-def fitted(train, args):
-    m = HandModel(reduction=args.reduction, handle_offset=args.handle_offset)
-    return m.fit([(t["d"], t["Kt"], t["Kr"]) for t in train], ridge=args.ridge)
+def new_model(args, pairs):
+    """Hand model for a session: --inputs equal = every group and wrist joint follows the mean of the two indices
+    (format 3, the biceps/triceps sessions); split = the format 4 weights (biceps -> arm, forearm -> wrist)."""
+    if args.inputs == "equal":
+        return HandModel(reduction=args.reduction, handle_offset=args.handle_offset, pairs=pairs, groups=GROUPS3,
+                         group_input={g: EQUAL_INPUT for g in GROUPS3},
+                         wrist_input={j: EQUAL_INPUT for j in WRIST_JOINTS})
+    return HandModel(reduction=args.reduction, handle_offset=args.handle_offset, pairs=pairs)
+
+
+def fitted(train, args, pairs):
+    return new_model(args, pairs).fit([(t["s"], t["Kt"], t["Kr"]) for t in train], ridge=args.ridge)
 
 
 def log_err(pred, meas):
@@ -88,10 +98,16 @@ def main():
     ap.add_argument("--reduction", choices=("volume", "mean"), default="mean")
     ap.add_argument("--handle-offset", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("X", "Y", "Z"))
     ap.add_argument("--ridge", type=float, default=RIDGE)
+    ap.add_argument("--inputs", choices=("equal", "split"), default=None,
+                    help="drive of the groups: equal = mean of both indices (default for biceps/triceps sessions), "
+                         "split = format 4 weights (default for biceps/forearm sessions)")
     args = ap.parse_args()
     summary = []
     for path in args.sessions:
         session = json.load(open(path))
+        pairs = mx.pairs_of(session["model"])
+        if args.inputs is None:
+            args.inputs = "equal" if "triceps" in pairs else "split"
         trials = trials_of(session)
         print(f"\n=== {path.split('/')[-1]}: {len(trials)} muscle trials with both phases, reduction {args.reduction}, "
               f"handle offset {list(args.handle_offset)} m")
@@ -100,26 +116,26 @@ def main():
             continue
         first_val = next((i for i, t in enumerate(trials) if t["validation"]), len(trials))
         train = trials[:first_val] if first_val >= 2 else trials
-        m = fitted(train, args)
+        m = fitted(train, args, pairs)
         print("  fit on trials " + " ".join(str(t["n"]) for t in train) + ": "
               + ", ".join(f"{k} {v:.4g}" for k, v in m.params.items()) + f", cost {m.fit_report['cost']:.3g}")
-        relaxed = [t["d"] for t in train if abs(t["code"]) < 1e-9]
-        top = [t["d"] for t in train if t["code"] >= max(u["code"] for u in train) - 1e-9]
-        m.set_commands(np.mean(relaxed) if relaxed else 0.0, np.mean(top))
+        relaxed = [t["s"] for t in train if abs(t["code"]) < 1e-9]
+        top = [t["s"] for t in train if t["code"] >= max(u["code"] for u in train) - 1e-9]
+        m.set_commands(np.mean(relaxed, axis=0) if relaxed else [0.0, 0.0], np.mean(top, axis=0))
         print("   #  code  val    d   | k_t measured  model | k_r measured model | operator k_t  k_r | command N/m Nm/rad")
         for t in trials:
-            mt, mr = m.measured_scalars(t["d"])
-            kt, kr = m.scalars(t["d"])
+            mt, mr = m.measured_scalars(t["s"])
+            kt, kr = m.scalars(t["s"])
             meas_r = reduce(t["Kr"], args.reduction) if t["Kr"] is not None else float("nan")
             print(f"  {t['n']:2d}  {t['code']:4.1f}  {'yes' if t['validation'] else ' - '}  {t['d']:5.2f} | "
                   f"{reduce(t['Kt'], args.reduction):8.0f}  {mt:8.0f} | {meas_r:7.1f}  {mr:6.1f} | "
-                  f"{kt:8.0f}  {kr:6.1f} | {m.command('translation', t['d']):6.0f}  {m.command('rotation', t['d']):5.1f}")
+                  f"{kt:8.0f}  {kr:6.1f} | {m.command('translation', t['s']):6.0f}  {m.command('rotation', t['s']):5.1f}")
         # leave one out over all muscle trials
         err = {("model", c): [] for c in range(2)} | {("line", c): [] for c in range(2)}
         for i, t in enumerate(trials):
             rest = trials[:i] + trials[i + 1:]
-            mi = fitted(rest, args)
-            pred = mi.measured_scalars(t["d"])
+            mi = fitted(rest, args, pairs)
+            pred = mi.measured_scalars(t["s"])
             for ch in range(2):
                 k = t["Kt"] if ch == 0 else t["Kr"]
                 if k is None:

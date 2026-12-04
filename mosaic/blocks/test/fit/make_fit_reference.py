@@ -60,13 +60,24 @@ for name, reduction, offset in (("hand_mean", "mean", (0.0, 0.0, -0.1)), ("hand_
                        "trials": [{"d": d, "Kt": kt.tolist(), "Kr": None if kr is None else kr.tolist()}
                                   for d, kt, kr in trials],
                        "params": [fitted.params[k] for k in ("a0", "b", "s_w", "c_r")], "cost": fitted.fit_report["cost"]})
+# format 4: two indices (biceps, forearm) varied apart, the default two-drive weights
+split_truth = HandModel(arm, params={"a0": 0.02, "b": 0.12, "s_w": 3.0, "c_r": 15.0}, handle_offset=(0.0, 0.0, -0.12))
+trials = []
+for i, s in enumerate(((0.0, 0.0), (0.4, 0.2), (0.3, 0.8), (0.9, 0.5), (1.0, 1.0))):
+    kt, kr = split_truth.measured(s)
+    kt, kr = (0.5 * (k + k.T) for k in (k * (1 + 0.05 * rng.normal(size=(3, 3))) for k in (kt, kr)))
+    trials.append((s, kt, kr))
+fitted = HandModel(arm, handle_offset=(0.0, 0.0, -0.12)).fit(trials)
+hand_cases.append({"name": "hand_split", "reduction": "mean", "offset": [0.0, 0.0, -0.12],
+                   "trials": [{"s": list(s), "Kt": kt.tolist(), "Kr": kr.tolist()} for s, kt, kr in trials],
+                   "params": [fitted.params[k] for k in ("a0", "b", "s_w", "c_r")], "cost": fitted.fit_report["cost"]})
 replays = []
 for path in sys.argv[2:]:
     session = json.loads(Path(path).read_text())
     trials = refit_calibration.trials_of(session)
     first_val = next((i for i, t in enumerate(trials) if t["validation"]), len(trials))
     train = trials[:first_val] if first_val >= 2 else trials
-    fitted = HandModel().fit([(t["d"], t["Kt"], t["Kr"]) for t in train])
+    fitted = HandModel().fit([(t["d"], t["Kt"], t["Kr"]) for t in train])  # one drive (format 3 sessions)
     replays.append({"path": str(Path(path).resolve()), "params": [fitted.params[k] for k in ("a0", "b", "s_w", "c_r")],
                     "cost": fitted.fit_report["cost"], "trials": [t["n"] for t in train]})
 out = {"arm": [arm.upper_arm_m, arm.forearm_m, arm.hand_m], "cases": cases, "hand": hand_cases, "replays": replays,

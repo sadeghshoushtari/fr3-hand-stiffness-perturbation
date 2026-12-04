@@ -8,15 +8,16 @@ using System.Text.Json.Nodes;
 namespace MOSAIC.Models.Elastography;
 
 /// <summary>
-/// Two-pair hand stiffness model, a port of projection/hand_model.py (model file format stiffness_projection/3, checked
-/// against it in mosaic/blocks/test): two elastography indices -> one drive -> 6x6 hand stiffness at the handle centre
-/// -> the slave's translational and rotational command.
+/// Two-pair hand stiffness model, a port of projection/hand_model.py (model file format stiffness_projection/4, reads
+/// format 3; checked against it in mosaic/blocks/test): two elastography indices -> drives of the muscle groups and
+/// wrist joints -> 6x6 hand stiffness at the handle centre -> the slave's translational and rotational command.
 /// </summary>
 /// <remarks>
-///   drive     d = (sigma_biceps + sigma_triceps) / 2
-///   muscles   u_g = ratio_g (a0 + b d) for the groups of StiffnessFit.GroupSpec; f = F_max u; k = gamma f / l0
+///   drives    d_g = sum_p input_g,p sigma_p per muscle group, d_j = sum_p joint_input_j,p sigma_p per wrist joint
+///             (format 4 pairs: biceps, forearm; format 3: biceps, triceps, every weight 0.5 = one drive, their mean)
+///   muscles   u_g = ratio_g (a0 + b d_g) for the groups of StiffnessFit.GroupSpec; f = F_max u; k = gamma f / l0
 ///   arm       K_arm = J_m^T diag(k) J_m + sum_i f_i d2l_i/dq2           (4 x 4: shoulder x, y, z, elbow)
-///   wrist     K_w = s_w diag(passive) + c_r d I                         (3 x 3: forearm twist, wrist flexion, deviation)
+///   wrist     K_w = s_w diag(passive) + c_r diag(d_j)                   (3 x 3: forearm twist, wrist flexion, deviation)
 ///   hand      K6 = (J6 diag(K_arm, K_w)^-1 J6^T)^-1                     (6 x 6, handle centre, robot base frame)
 ///   operator  k_t = reduce(K6[0..3, 0..3]), k_r = reduce(K6[3..6, 3..6]); reduce = mean of the diagonal or volume
 /// The calibration compares the model with what its robot measures (<see cref="MeasuredBlocks"/>): the robot moves and
@@ -26,7 +27,24 @@ namespace MOSAIC.Models.Elastography;
 /// </remarks>
 public sealed class HandModel
 {
-    public const string Format = "stiffness_projection/3";
+    public const string Format = "stiffness_projection/4";
+    public const string Format3 = "stiffness_projection/3";
+    public static readonly string[] Formats = { Format3, Format };
+    /// <summary>Sensor pairs of format 4 (12-01 mounting: biceps and inner forearm, wrist and finger flexors) and of
+    /// format 3.</summary>
+    public static readonly string[] DefaultPairs = { "biceps", "forearm" }, Pairs3 = { "biceps", "triceps" };
+    /// <summary>Format 3: every group and wrist joint follows the mean of the two indices.</summary>
+    public static readonly double[] EqualInput = { 0.5, 0.5 };
+    /// <summary>Muscle groups of the hand model (hand_model.HAND_GROUPS): the group model's groups (pronator teres and
+    /// ECRL stay in the elbow flexors, on the biceps drive).</summary>
+    public static readonly (string Name, string[] Members)[] DefaultGroupMembers =
+        StiffnessFit.GroupSpec.Select(g => (g.Name, g.Members)).ToArray();
+    /// <summary>Drive weights over the pairs per muscle group and wrist joint (hand_model.GROUP_INPUT, WRIST_INPUT; see
+    /// there for the literature).</summary>
+    public static readonly (string Name, double[] Input)[] DefaultGroupInput =
+        { ("biceps", new[] { 1.0, 0.0 }), ("triceps", new[] { 1.0, 0.0 }), ("elbow_flexors", new[] { 1.0, 0.0 }),
+          ("shoulder", new[] { 1.0, 0.0 }) };
+    public static readonly double[][] DefaultWristInput = { new[] { 0.5, 0.5 }, new[] { 0.0, 1.0 }, new[] { 0.0, 1.0 } };
     public static readonly string[] ParameterNames = { "a0", "b", "s_w", "c_r" };
     /// <summary>a0, b: the elbow-group prior of the group model; s_w = 1: Formica's passive wrist values; c_r: Nm/rad
     /// per unit drive (strong wrist co-contraction 19.5-32.1 Nm/rad, Milner et al. 1995).</summary>
@@ -48,12 +66,12 @@ public sealed class HandModel
     public const double VolumeFloor = 1e-3;
     public static readonly string[] Reductions = { "mean", "volume" };
 
-    public sealed record MuscleGroup(string Name, int[] Members, double Ratio);
+    /// <summary>One muscle group: members (muscle indices), ratio, drive weights over the two pairs.</summary>
+    public sealed record MuscleGroup(string Name, int[] Members, double Ratio, double[] Input);
 
     private readonly double _gamma;
-    private readonly double[] _rho;
     private double[,] _j6 = new double[6, 7];
-    private double[,] _kArmUnit = new double[4, 4];
+    private double[][,] _kGroupUnit = Array.Empty<double[,]>();  // per group: arm joint stiffness per unit (a0 + b d_g)
 
     public ArmModel Arm { get; }
     public double UpperArmDeg { get; }
@@ -67,12 +85,16 @@ public sealed class HandModel
     public double HoldRotation { get; }
     public double[] WristPassive { get; }
     public MuscleGroup[] Groups { get; }
+    /// <summary>Names of the two sensor pairs (index keys of the model file).</summary>
+    public string[] PairNames { get; }
+    /// <summary>Drive weights over the pairs of the three wrist joints.</summary>
+    public double[][] WristInput { get; }
     public double Gamma => _gamma;
 
     public HandModel(ArmModel arm, double upperArmDeg = 90.0, double elbowDeg = 90.0, double[]? parameters = null,
         string reduction = "mean", double[]? handleOffset = null, double holdTranslation = RobotTranslationHold,
         double holdRotation = RobotRotationHold, double[]? wristPassive = null, IEnumerable<MuscleGroup>? groups = null,
-        double gamma = 23.4)
+        double gamma = 23.4, string[]? pairs = null, double[][]? wristInput = null)
     {
         if (!Reductions.Contains(reduction))
             throw new ArgumentException($"reduction must be mean or volume, not '{reduction}'");
@@ -86,63 +108,88 @@ public sealed class HandModel
         HoldRotation = holdRotation;
         WristPassive = (double[])(wristPassive ?? DefaultWristPassive).Clone();
         Groups = groups?.ToArray() ?? DefaultGroups(arm);
+        PairNames = (string[])(pairs ?? DefaultPairs).Clone();
+        WristInput = (wristInput ?? DefaultWristInput).Select(w => (double[])w.Clone()).ToArray();
+        if (PairNames.Length != 2 || WristInput.Length != 3 || WristInput.Any(w => w.Length != 2)
+            || Groups.Any(g => g.Input.Length != 2))
+            throw new ArgumentException("the hand model has two sensor pairs and three wrist joints");
         _gamma = gamma;
-        _rho = new double[arm.MuscleCount];
-        foreach (var g in Groups)
-            foreach (var i in g.Members)
-                _rho[i] = g.Ratio;
         SetPosture(ArmModel.SessionPosture(upperArmDeg, elbowDeg));
     }
 
-    /// <summary>The groups of the group model (StiffnessFit.GroupSpec) with <see cref="DefaultGroupRatio"/>.</summary>
-    public static MuscleGroup[] DefaultGroups(ArmModel arm) => StiffnessFit.GroupSpec.Select(g => new MuscleGroup(g.Name,
-        g.Members.Select(m => Array.IndexOf(arm.Names, m) is var i and >= 0
-            ? i : throw new ArgumentException($"muscle {m} not in the arm model")).ToArray(),
-        DefaultGroupRatio.First(r => r.Name == g.Name).Ratio)).ToArray();
+    /// <summary>The groups <see cref="DefaultGroupMembers"/> with <see cref="DefaultGroupRatio"/> and
+    /// <see cref="DefaultGroupInput"/> (or one input for all, e.g. <see cref="EqualInput"/>).</summary>
+    public static MuscleGroup[] DefaultGroups(ArmModel arm, double[]? input = null) => DefaultGroupMembers.Select(g =>
+        new MuscleGroup(g.Name,
+            g.Members.Select(m => Array.IndexOf(arm.Names, m) is var i and >= 0
+                ? i : throw new ArgumentException($"muscle {m} not in the arm model")).ToArray(),
+            DefaultGroupRatio.First(r => r.Name == g.Name).Ratio,
+            (double[])(input ?? DefaultGroupInput.First(r => r.Name == g.Name).Input).Clone())).ToArray();
+
+    /// <summary>Drive of each muscle group (Groups order) and of the three wrist joints for indices sigma.</summary>
+    public (double[] Groups, double[] Wrist) Drives(IReadOnlyList<double> sigma) =>
+        (Groups.Select(g => g.Input[0] * sigma[0] + g.Input[1] * sigma[1]).ToArray(),
+         WristInput.Select(w => w[0] * sigma[0] + w[1] * sigma[1]).ToArray());
+
+    private static double[] Both(double d) => new[] { d, d };
 
     public void SetParameters(IReadOnlyList<double> p) => P = p.ToArray();
 
-    /// <summary>Arm geometry at a posture: J6 and the arm joint stiffness per unit of (a0 + b d).</summary>
+    /// <summary>Arm geometry at a posture: J6 and, per muscle group, the arm joint stiffness per unit of
+    /// (a0 + b d_g).</summary>
     public void SetPosture(Posture posture)
     {
         var j6 = Arm.HandJacobian(posture);
         var jm = Arm.MuscleJacobian(posture);
         var h = Arm.MuscleHessians(posture);
-        var k = new double[4, 4];
-        for (int i = 0; i < Arm.MuscleCount; i++)
+        var units = new double[Groups.Length][,];
+        for (int g = 0; g < Groups.Length; g++)
         {
-            double f = _rho[i] * Arm.FMax[i];
-            double ks = _gamma * f / Arm.L0[i];
+            var k = new double[4, 4];
+            foreach (int i in Groups[g].Members)
+            {
+                double f = Groups[g].Ratio * Arm.FMax[i];
+                double ks = _gamma * f / Arm.L0[i];
+                for (int r = 0; r < 4; r++)
+                    for (int c = 0; c < 4; c++)
+                        k[r, c] += ks * jm[i, r] * jm[i, c] + f * h[i, r, c];
+            }
             for (int r = 0; r < 4; r++)
-                for (int c = 0; c < 4; c++)
-                    k[r, c] += ks * jm[i, r] * jm[i, c] + f * h[i, r, c];
+                for (int c = r + 1; c < 4; c++)
+                    k[r, c] = k[c, r] = 0.5 * (k[r, c] + k[c, r]);
+            units[g] = k;
         }
-        for (int r = 0; r < 4; r++)
-            for (int c = r + 1; c < 4; c++)
-                k[r, c] = k[c, r] = 0.5 * (k[r, c] + k[c, r]);
         _j6 = j6;
-        _kArmUnit = k;
+        _kGroupUnit = units;
     }
 
-    // --- forward model ---
+    // --- forward model (sigma: the two indices in pair order; the double overloads give both pairs the value d) ---
 
-    public double[,] JointStiffness(double d, IReadOnlyList<double>? p = null)
+    public double[,] JointStiffness(IReadOnlyList<double> sigma, IReadOnlyList<double>? p = null)
     {
         p ??= P;
+        var (dg, dw) = Drives(sigma);
         var kj = new double[7, 7];
-        double level = p[0] + p[1] * d;
-        for (int r = 0; r < 4; r++)
-            for (int c = 0; c < 4; c++)
-                kj[r, c] = level * _kArmUnit[r, c];
+        for (int g = 0; g < Groups.Length; g++)
+        {
+            double level = p[0] + p[1] * dg[g];
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                    kj[r, c] += level * _kGroupUnit[g][r, c];
+        }
         for (int w = 0; w < 3; w++)
-            kj[4 + w, 4 + w] = p[2] * WristPassive[w] + p[3] * d;
+            kj[4 + w, 4 + w] = p[2] * WristPassive[w] + p[3] * dw[w];
         return kj;
     }
 
+    public double[,] JointStiffness(double d, IReadOnlyList<double>? p = null) => JointStiffness(Both(d), p);
+
+    public double[,]? HandStiffness(double d, IReadOnlyList<double>? p = null) => HandStiffness(Both(d), p);
+
     /// <summary>K6 (6 x 6) at the handle centre, or null if K_j is not positive definite.</summary>
-    public double[,]? HandStiffness(double d, IReadOnlyList<double>? p = null)
+    public double[,]? HandStiffness(IReadOnlyList<double> sigma, IReadOnlyList<double>? p = null)
     {
-        var l = Cholesky(JointStiffness(d, p));
+        var l = Cholesky(JointStiffness(sigma, p));
         if (l is null)
             return null;
         // compliance C = J6 K_j^-1 J6^T
@@ -168,24 +215,31 @@ public sealed class HandModel
 
     /// <summary>(k_t N/m, k_r Nm/rad): reduced translational and rotational blocks of K6, the operator's stiffness the
     /// commands follow; null if K_j is not positive definite.</summary>
-    public (double T, double R)? Scalars(double d, IReadOnlyList<double>? p = null)
+    public (double T, double R)? Scalars(IReadOnlyList<double> sigma, IReadOnlyList<double>? p = null)
     {
-        var k6 = HandStiffness(d, p);
+        var k6 = HandStiffness(sigma, p);
         return k6 is null ? null : (Reduce(Block(k6, 0), Reduction), Reduce(Block(k6, 3), Reduction));
     }
 
+    public (double T, double R)? Scalars(double d, IReadOnlyList<double>? p = null) => Scalars(Both(d), p);
+
     /// <summary>(K_t, K_r) as the calibration robot would measure them.</summary>
-    public (double[,] T, double[,] R)? Measured(double d, IReadOnlyList<double>? p = null)
+    public (double[,] T, double[,] R)? Measured(IReadOnlyList<double> sigma, IReadOnlyList<double>? p = null)
     {
-        var k6 = HandStiffness(d, p);
+        var k6 = HandStiffness(sigma, p);
         return k6 is null ? null : MeasuredBlocks(k6, HandleOffset, HoldTranslation, HoldRotation);
     }
 
-    public (double T, double R)? MeasuredScalars(double d, IReadOnlyList<double>? p = null)
+    public (double[,] T, double[,] R)? Measured(double d, IReadOnlyList<double>? p = null) => Measured(Both(d), p);
+
+    public (double T, double R)? MeasuredScalars(IReadOnlyList<double> sigma, IReadOnlyList<double>? p = null)
     {
-        var m = Measured(d, p);
+        var m = Measured(sigma, p);
         return m is not { } b ? null : (Reduce(b.T, Reduction), Reduce(b.R, Reduction));
     }
+
+    public (double T, double R)? MeasuredScalars(double d, IReadOnlyList<double>? p = null) =>
+        MeasuredScalars(Both(d), p);
 
     /// <summary>One number for a 3x3 stiffness block (hand_model.reduce): "mean" = mean of the diagonal, "volume" =
     /// cube root of the determinant with eigenvalues below <see cref="VolumeFloor"/> of the largest raised to it; NaN
@@ -274,25 +328,30 @@ public sealed class HandModel
 
     // --- model file sections ---
 
-    /// <summary>The model sections of a format-3 file (hand_model.HandModel.to_dict without index, commands, fit).</summary>
+    /// <summary>The model sections of a format-4 file (hand_model.HandModel.to_dict without format, gamma, muscles,
+    /// index, commands, fit).</summary>
     public JsonObject ToJson() => new()
     {
+        ["pairs"] = new JsonArray(PairNames.Select(n => (JsonNode)n).ToArray()),
         ["arm"] = new JsonObject { ["upper_arm_m"] = Arm.UpperArmM, ["forearm_m"] = Arm.ForearmM, ["hand_m"] = Arm.HandM },
         ["posture"] = new JsonObject { ["upper_arm_deg"] = UpperArmDeg, ["elbow_deg"] = ElbowDeg },
         ["muscle_groups"] = new JsonArray(Groups.Select(g => (JsonNode)new JsonObject
         {
             ["name"] = g.Name, ["members"] = new JsonArray(g.Members.Select(i => (JsonNode)i).ToArray()),
-            ["ratio"] = g.Ratio,
+            ["ratio"] = g.Ratio, ["input"] = PerPair(g.Input),
         }).ToArray()),
         ["drive"] = new JsonObject
         {
-            ["a0"] = P[0], ["b"] = P[1], ["input"] = "d = mean of sigma_biceps and sigma_triceps; u = ratio * (a0 + b d)",
+            ["a0"] = P[0], ["b"] = P[1],
+            ["input"] = "d_g = sum over the pairs of input_g,p sigma_p; u = ratio_g (a0 + b d_g)",
         },
         ["wrist"] = new JsonObject
         {
             ["joints"] = new JsonArray(WristJoints.Select(j => (JsonNode)j).ToArray()),
             ["passive"] = new JsonArray(WristPassive.Select(v => (JsonNode)v).ToArray()), ["s_w"] = P[2], ["c_r"] = P[3],
-            ["input"] = "K_w = s_w diag(passive) + c_r d I, Nm/rad",
+            ["joint_input"] = new JsonObject(WristJoints.Select((j, w) =>
+                new KeyValuePair<string, JsonNode?>(j, PerPair(WristInput[w])))),
+            ["input"] = "K_w = s_w diag(passive) + c_r diag(d_j), d_j = sum over the pairs of joint_input_j,p sigma_p, Nm/rad",
         },
         ["reduction"] = Reduction,
         ["measurement"] = new JsonObject
@@ -302,8 +361,13 @@ public sealed class HandModel
         },
     };
 
+    private JsonObject PerPair(double[] w) => new() { [PairNames[0]] = w[0], [PairNames[1]] = w[1] };
+
+    /// <summary>Hand model of a format-4 file, or of a format-3 file (biceps and triceps pairs, every weight 0.5: the
+    /// same predictions as before).</summary>
     public static HandModel FromJson(JsonElement root, double gamma)
     {
+        bool format3 = root.TryGetProperty("format", out var fmt) && fmt.GetString() == Format3;
         var a = root.GetProperty("arm");
         var arm = new ArmModel(a.GetProperty("upper_arm_m").GetDouble(), a.GetProperty("forearm_m").GetDouble(),
             a.GetProperty("hand_m").GetDouble());
@@ -322,15 +386,21 @@ public sealed class HandModel
             if (meas.TryGetProperty("robot_translation_hold", out var ht)) holdT = ht.GetDouble();
             if (meas.TryGetProperty("robot_rotation_hold", out var hr)) holdR = hr.GetDouble();
         }
+        var pairs = format3 ? Pairs3 : root.GetProperty("pairs").EnumerateArray().Select(v => v.GetString() ?? "").ToArray();
+        double[] Weights(JsonElement w) => pairs.Select(n => w.GetProperty(n).GetDouble()).ToArray();
         var groups = root.GetProperty("muscle_groups").EnumerateArray().Select(g => new MuscleGroup(
             g.GetProperty("name").GetString() ?? "", g.GetProperty("members").EnumerateArray().Select(m => m.GetInt32()).ToArray(),
-            g.GetProperty("ratio").GetDouble())).ToArray();
+            g.GetProperty("ratio").GetDouble(), format3 ? (double[])EqualInput.Clone() : Weights(g.GetProperty("input"))))
+            .ToArray();
+        var wristInput = format3
+            ? WristJoints.Select(_ => (double[])EqualInput.Clone()).ToArray()
+            : WristJoints.Select(j => Weights(wrist.GetProperty("joint_input").GetProperty(j))).ToArray();
         return new HandModel(arm, posture.GetProperty("upper_arm_deg").GetDouble(), posture.GetProperty("elbow_deg").GetDouble(),
             new[] { drive.GetProperty("a0").GetDouble(), drive.GetProperty("b").GetDouble(), wrist.GetProperty("s_w").GetDouble(),
                 wrist.GetProperty("c_r").GetDouble() },
             root.TryGetProperty("reduction", out var red) ? red.GetString() ?? "mean" : "mean", offset, holdT, holdR,
             wrist.TryGetProperty("passive", out var pas) ? pas.EnumerateArray().Select(v => v.GetDouble()).ToArray() : null,
-            groups, gamma);
+            groups, gamma, pairs, wristInput);
     }
 
     // --- small dense algebra ---

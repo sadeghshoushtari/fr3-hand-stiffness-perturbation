@@ -15,5 +15,7 @@
     <Compile Remove="arm/**" />
     <Compile Remove="fit/**" />
     <Compile Remove="lag/**" />
+    <Compile Remove="gsv8/**" />
+    <Compile Remove="vibrator/**" />
   </ItemGroup>
 </Project>

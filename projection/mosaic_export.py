@@ -27,8 +27,10 @@ from stiffness_model import GAMMA
 FORMAT = "stiffness_projection/1"
 FORMAT2 = "stiffness_projection/2"
 FORMAT3 = "stiffness_projection/3"
+FORMAT4 = "stiffness_projection/4"
+HAND_FORMATS = (FORMAT3, FORMAT4)
 FEATURES = {"biceps": (8, 9), "triceps": (10, 11)}
-PAIRS = ("biceps", "triceps")
+PAIRS = ("biceps", "triceps")  # formats 1-3; a format 4 file names its pairs ("pairs", e.g. biceps and forearm)
 OUTPUT = ("kxx", "kyy", "kzz", "kxy", "kxz", "kyz", "k_volume", "sigma_biceps", "sigma_triceps", "valid",
           "k_translation_cmd", "k_rotation_cmd")
 VALID = 9
@@ -145,11 +147,22 @@ def raw_index(phase_deg, relaxed_deg, idx, direction=-1.0, high=DEFAULT_WINDOW_H
     return (max(lag_relaxed, 1.0) / max(lag, 1.0)) ** 2 - 1.0  # (c / c_relaxed)^2 - 1, c = 360 f d / lag
 
 
+def pairs_of(data):
+    """Names of the two sensor pairs of a model file (format 4 stores them; older files: biceps, triceps)."""
+    return tuple(data.get("pairs") or PAIRS)
+
+
+def output_names(data):
+    a, b = pairs_of(data)
+    return OUTPUT[:7] + (f"sigma_{a}", f"sigma_{b}") + OUTPUT[9:]
+
+
 def sigmas(data, features):
     """sigma per pair from one feature vector, or None if a needed pair has no phase."""
     idx = data["index"]
+    pairs = pairs_of(data)
     raw = {}
-    for p in PAIRS:
+    for p in pairs:
         ci, si = idx["features"][p]
         if max(ci, si) >= len(features):  # short vector: no phase
             raw[p] = None
@@ -160,10 +173,10 @@ def sigmas(data, features):
         raw[p] = raw_index(np.degrees(np.arctan2(s, c)), idx["relaxed_phase_deg"][p], idx, direction, high) \
             if c * c + s * s > 0.25 else None
     if idx.get("single_index"):
-        raw = {p: raw[idx["single_index"]] for p in PAIRS}
+        raw = {p: raw[idx["single_index"]] for p in pairs}
     if any(r is None for r in raw.values()):
         return None
-    return {p: min(max(raw[p], 0.0) / idx["scale"][p], idx["sigma_max"]) for p in PAIRS}
+    return {p: min(max(raw[p], 0.0) / idx["scale"][p], idx["sigma_max"]) for p in pairs}
 
 
 def stiffness(data, sigma, geo=None):
@@ -220,17 +233,18 @@ def output(kc, sigma, valid, data=None):
 
 
 def output3(hand, sigma):
-    """Format 3 output: translational block of K6 at the handle centre, its volume, the sigmas, valid, and the two
-    commands of the projection (without "commands": the operator's reduced stiffness clipped to the slave range)."""
-    from hand_model import drive, reduce
-    d = drive(sigma)
-    k6 = hand.hand_stiffness(d)
+    """Hand model output (formats 3 and 4): translational block of K6 at the handle centre, its volume, the sigmas
+    (pair order), valid, and the two commands of the projection (without "commands": the operator's reduced stiffness
+    clipped to the slave range)."""
+    from hand_model import reduce
+    s = hand.sigma(sigma)
+    k6 = hand.hand_stiffness(s)
     kt = k6[:3, :3]
     vol = float(np.linalg.det(kt) ** (1.0 / 3.0)) if np.linalg.det(kt) > 0 else 0.0
-    cmd = [hand.command(n, d) for n in ("translation", "rotation")]
+    cmd = [hand.command(n, s) for n in ("translation", "rotation")]
     fallback = [float(np.clip(reduce(b, hand.reduction), *r)) for b, r in
                 ((kt, SLAVE_TRANSLATION_RANGE), (k6[3:, 3:], SLAVE_ROTATION_RANGE))]
-    return [kt[0, 0], kt[1, 1], kt[2, 2], kt[0, 1], kt[0, 2], kt[1, 2], vol, sigma["biceps"], sigma["triceps"], 1.0,
+    return [kt[0, 0], kt[1, 1], kt[2, 2], kt[0, 1], kt[0, 2], kt[1, 2], vol, float(s[0]), float(s[1]), 1.0,
             *[f if c is None else c for c, f in zip(cmd, fallback)]]
 
 
@@ -241,7 +255,7 @@ class Projection:
     def __init__(self, data):
         self.data = data
         self.hand = None
-        if data.get("format") == FORMAT3:
+        if data.get("format") in HAND_FORMATS:
             from hand_model import HandModel
             self.hand = HandModel.from_dict(data)
         else:

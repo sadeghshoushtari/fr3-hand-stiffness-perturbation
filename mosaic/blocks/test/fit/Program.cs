@@ -87,7 +87,9 @@ foreach (var mode in new[] { "robot", "wrench" })
 foreach (var c in root.GetProperty("hand").EnumerateArray())
 {
     var hand = new HandModel(arm, 90, 90, null, c.GetProperty("reduction").GetString()!, Vec(c.GetProperty("offset")));
-    var trials = c.GetProperty("trials").EnumerateArray().Select(t => new HandTrial(t.GetProperty("d").GetDouble(),
+    // "s": the two indices of a format-4 case; "d": one drive for both pairs (format 3)
+    var trials = c.GetProperty("trials").EnumerateArray().Select(t => new HandTrial(
+        t.TryGetProperty("s", out var s) ? Vec(s) : new[] { t.GetProperty("d").GetDouble(), t.GetProperty("d").GetDouble() },
         Mat(t.GetProperty("Kt")), t.GetProperty("Kr").ValueKind == JsonValueKind.Array ? Mat(t.GetProperty("Kr")) : null))
         .ToList();
     var res = StiffnessFit.FitHand(hand, trials);

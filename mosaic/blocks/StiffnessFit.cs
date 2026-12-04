@@ -10,7 +10,12 @@ public sealed record FitTrial(double[,] Stiffness, double[] Sigma, ArmGeometry G
 
 /// <summary>One calibration sample of the hand model: drive d (mean sigma) and the robot-measured translational and
 /// rotational stiffness (empty-handle stiffness subtracted; null where the trial has none).</summary>
-public sealed record HandTrial(double Drive, double[,]? Translation, double[,]? Rotation);
+/// <summary>A calibration trial for the hand model: its two indices (pair order) and the measured stiffness blocks.
+/// The double constructor gives both pairs the value d (format-3 drive).</summary>
+public sealed record HandTrial(double[] Sigma, double[,]? Translation, double[,]? Rotation)
+{
+    public HandTrial(double d, double[,]? translation, double[,]? rotation) : this(new[] { d, d }, translation, rotation) { }
+}
 
 /// <summary>
 /// Identification and fit of projection/stiffness_model.py and projection/hand_model.py, without MOSAIC dependencies:
@@ -133,7 +138,7 @@ public static class StiffnessFit
         double ridge = HandModel.DefaultRidge)
     {
         prior ??= HandModel.Prior;
-        var rows = new List<(int Trial, int Channel, double Drive, double Measured)>();
+        var rows = new List<(int Trial, int Channel, double[] Sigma, double Measured)>();
         var skipped = new List<(int Trial, int Channel)>();
         for (int i = 0; i < trials.Count; i++)
             for (int ch = 0; ch < 2; ch++)
@@ -143,7 +148,7 @@ public static class StiffnessFit
                     continue;
                 double v = HandModel.Reduce(k, model.Reduction);
                 if (double.IsFinite(v) && v > 0)
-                    rows.Add((i, ch, trials[i].Drive, v));
+                    rows.Add((i, ch, trials[i].Sigma, v));
                 else
                     skipped.Add((i, ch));
             }
@@ -159,7 +164,7 @@ public static class StiffnessFit
             var r = new double[rows.Count + x.Length];
             for (int i = 0; i < rows.Count; i++)
             {
-                var m = model.MeasuredScalars(rows[i].Drive, p);
+                var m = model.MeasuredScalars(rows[i].Sigma, p);
                 double v = m is { } s ? (rows[i].Channel == 0 ? s.T : s.R) : double.NaN;
                 r[i] = double.IsFinite(v) && v > 0 ? Math.Log(v / rows[i].Measured) : 10.0;
             }

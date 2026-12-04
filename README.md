@@ -73,8 +73,12 @@ three levels: relaxed, medium and max.
 
 - Franka Research 3 with libfranka, controlled from a Linux PC with a real-time kernel (1 kHz torque control).
 - A handle on the FR3 flange that the operator holds in the teleoperation posture.
-- Wearable sensor: ESP32 board with a vibration exciter and four vibration sensors, one pair on the triceps and one on
-  the biceps. It sends, about 5 times per second, 12 values: version, sequence number, quality flags, drive level,
+- Wearable sensor: ESP32 board with vibration exciters and four vibration sensors, one pair on the biceps and one on
+  the inner forearm (since 2026-12-01; before, the second pair was on the triceps). Since 2026-12-01 it runs the sweep
+  firmware: Wi-Fi only, 800-byte UDP packets (100 samples x 4 channels, uint16 mV) to 192.168.137.1 port 4210, read
+  by MOSAIC (`UDPClient` + `CrossCorrelation`); vibrator on/off by the UDP words `on`/`off`/`start`/`stop` on port
+  50601 (reply `ok on` / `ok off`), no time limit. The older lock-in firmware, below, is no longer used. It sent,
+  about 5 times per second, 12 values: version, sequence number, quality flags, drive level,
   the four channel amplitudes, and the cosine and sine of the phase difference within each sensor pair. Over USB
   (CP2102, 115200 baud) each update is one text line `F,<12 values>`; the same values also go out over Wi-Fi as a
   UDP packet of 12 little-endian doubles. The commands `start` and `stop` switch the exciter (over USB, or over UDP
@@ -85,14 +89,14 @@ three levels: relaxed, medium and max.
 | File | Runs on | Purpose |
 |---|---|---|
 | `perturbation.cpp` | robot PC | The robot program. One self-contained C++17 file (libfranka, Eigen). |
-| `sensors.py` | robot PC | Logs the sensor board over USB with the PC's clock and switches the exciter. Standard library only. |
+| `sensors.py` | robot PC | Old lock-in firmware only: logs the sensor board over USB with the PC's clock and switches the exciter. Not used with the sweep firmware. Standard library only. |
 | `laptop_sensor_logger.py` | another computer | Same, for a board on Wi-Fi when it cannot reach the robot PC. Also measures the clock offset to internet time. |
 | `analyze_perturbation.py` | anywhere | Stiffness per trial from the robot log, matched with the sensor log. Needs numpy and scipy. |
 | `stiffness_identification.py` | anywhere | The two stiffness fits used by the analysis. |
 | `mosaic/*.json` | MOSAIC | Online pipelines from sensor features to the stiffness command (see below). |
 | `projection/` | anywhere | Muscle-space arm model, its per-session fit to the measured stiffness, and the export for MOSAIC. Needs numpy and scipy. |
 | `mosaic/session_*.json` | MOSAIC | End-to-end session pipelines: perturbation calibration and teleoperation run (see `mosaic/SESSION_PIPELINES.md`). |
-| `mosaic/blocks/` | MOSAIC | C# blocks `StiffnessProjection` (fitted model live) and `PerturbationCalibration` (calibration inside MOSAIC), and their checks. |
+| `mosaic/blocks/` | MOSAIC | C# blocks `StiffnessProjection` (fitted model live), `PerturbationCalibration` (calibration inside MOSAIC), `Gsv8Serial` (load cell) and `VibratorSwitch` (vibrator on/off from a Trigger card), and their checks. |
 
 ## Build
 
@@ -101,6 +105,9 @@ g++ -std=c++17 -O2 -Wall -Wextra perturbation.cpp -I/usr/include/eigen3 -o pertu
 ```
 
 ## Run
+
+With the sweep firmware the sessions run through `run/calibration.sh` / `run/teleop.sh` and MOSAIC reads the board
+over Wi-Fi (see `mosaic/SESSION_PIPELINES.md`); the manual steps below are for the old lock-in firmware.
 
 The sensor board is plugged into the robot PC by USB. Your user needs access to the serial port (once:
 `sudo usermod -aG dialout $USER`, then log out and in).
@@ -210,8 +217,9 @@ pipeline over UDP).
 
 The whole session can also run in MOSAIC (`mosaic/session_calibration.json`, `mosaic/session_run.json`): the
 Effort card starts each trial of `perturbation`, the `PerturbationCalibration` block identifies the stiffness per
-trial from the steps in the robot state, fits the model and writes `stiffness_projection.json` (format 3, the two-pair hand model of
-`projection/hand_model.py`: one drive from both pairs, 6x6 hand stiffness, both slave commands from it; the block
+trial from the steps in the robot state, fits the model and writes `stiffness_projection.json` (format 4, the two-pair hand model of
+`projection/hand_model.py`: the biceps index drives the arm muscles, the forearm index the forearm muscles and the
+wrist, 6x6 hand stiffness, both slave commands from it; the block
 evaluates the arm geometry itself, so the posture can come from IMUs; `projection/refit_calibration.py` refits logged
 sessions with it); in the run pipeline a Session trigger sets the relaxed reference and the index
 direction of each mounting. Step-by-step use: `mosaic/SESSION_PIPELINES.md`; on the robot PC `run/calibration.sh` and `run/teleop.sh` check the

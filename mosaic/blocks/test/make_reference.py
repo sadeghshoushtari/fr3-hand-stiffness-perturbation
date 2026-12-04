@@ -12,6 +12,8 @@ by packet, the reference of the block):
   window  v2 with an index window per pair (window_high_deg, as the calibration writes it)
   v3      model file format 3 (hand_model.HandModel: one drive, 6x6 hand stiffness, commands from the projection),
           own arm lengths, posture, handle offset and reduction "mean"; v3vol the same with the volume reduction
+  v4      model file format 4 (two drives: biceps -> arm groups, forearm -> wrist joints; pairs biceps, forearm);
+          v4vol the same with the volume reduction
 """
 import argparse
 import csv
@@ -28,7 +30,7 @@ import mosaic_export as mx  # noqa: E402
 from fit_model_from_perturbation import session_posture  # noqa: E402
 from arm_model import ArmModel  # noqa: E402
 from stiffness_model import PRIOR, StiffnessModel  # noqa: E402
-from hand_model import HandModel  # noqa: E402
+from hand_model import EQUAL_INPUT, GROUPS3, PAIRS3, WRIST_INPUT, HandModel  # noqa: E402
 
 
 def write(out, case, data, packets):
@@ -97,15 +99,43 @@ def main():
     idx["window_high_deg"] = {"biceps": mx.window_high_from_scale(40.0), "triceps": 230.0}
     data = mx.export_v2(arm_model, idx, out / "window_model.json")
     write(out, "window", data, packets)
-    # format 3: the hand model with commands
+    # format 3: the hand model with commands, one drive (a format-3 file as the calibration wrote it before 12-04)
     idx3 = {k: v for k, v in idx.items() if k != "posture"} | {"sigma_max": 1.5,
                                                                  "features": {p: list(mx.FEATURES[p]) for p in mx.PAIRS}}
+    params = {"a0": 0.015, "b": 0.11, "s_w": 2.5, "c_r": 12.0}
     for case, reduction in (("v3", "mean"), ("v3vol", "volume")):
-        hand = HandModel(ArmModel(0.32, 0.26, 0.08), 80.0, 95.0, params={"a0": 0.015, "b": 0.11, "s_w": 2.5, "c_r": 12.0},
-                         reduction=reduction, handle_offset=(0.01, -0.02, -0.11), robot_hold=(1000.0, 10.0))
+        hand = HandModel(ArmModel(0.32, 0.26, 0.08), 80.0, 95.0, params=params, reduction=reduction,
+                         handle_offset=(0.01, -0.02, -0.11), robot_hold=(1000.0, 10.0), pairs=PAIRS3, groups=GROUPS3,
+                         group_input={g: EQUAL_INPUT for g in GROUPS3}, wrist_input={j: EQUAL_INPUT for j in WRIST_INPUT})
         hand.set_commands(0.05, 0.95)
-        data = hand.save(out / f"{case}_model.json", idx3)
+        data = as_format3(hand.to_dict()) | {"index": idx3}
+        (out / f"{case}_model.json").write_text(json.dumps(data, indent=1))
         write(out, case, data, packets)
+    # format 4: two drives (biceps -> arm groups, forearm -> wrist), pairs biceps and forearm, different indices
+    idx4 = {k: ({"biceps": v["biceps"], "forearm": v["triceps"]} if isinstance(v, dict) and "triceps" in v else v)
+            for k, v in idx3.items()}
+    for case, reduction in (("v4", "mean"), ("v4vol", "volume")):
+        hand = HandModel(ArmModel(0.32, 0.26, 0.08), 80.0, 95.0, params=params, reduction=reduction,
+                         handle_offset=(0.01, -0.02, -0.11), robot_hold=(1000.0, 10.0))
+        hand.set_commands((0.05, 0.1), (0.95, 0.8))
+        data = hand.save(out / f"{case}_model.json", idx4)
+        write(out, case, data, packets)
+
+
+def as_format3(d):
+    """A format-4 dict with equal inputs written the way format 3 stored it (no pairs, no input weights)."""
+    d = json.loads(json.dumps(d))
+    d["format"] = mx.FORMAT3
+    d.pop("pairs", None)
+    for g in d["muscle_groups"]:
+        g.pop("input", None)
+    d["wrist"].pop("joint_input", None)
+    d["drive"]["input"] = "d = mean of sigma_biceps and sigma_triceps; u = ratio * (a0 + b d)"
+    d["wrist"]["input"] = "K_w = s_w diag(passive) + c_r d I, Nm/rad"
+    for c in (d.get("commands") or {}).values():
+        if c:
+            c["drive_relaxed"], c["drive_max"] = (sum(c.pop("sigma_relaxed")) / 2, sum(c.pop("sigma_max")) / 2)
+    return d
 
 
 if __name__ == "__main__":
