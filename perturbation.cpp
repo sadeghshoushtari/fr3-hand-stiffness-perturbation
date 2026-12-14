@@ -89,6 +89,13 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr std::array<double, 7> kInitialJointConfiguration = {0.0, -kPi / 4.0, 0.0, -3.0 * kPi / 4.0,
                                                               0.0, kPi / 2.0,  kPi / 4.0};
 constexpr double kInitialMotionSpeedFactor = 0.35;
+// Tool on the flange (load cell + handle), given to the robot with setLoad() before the first motion, so the robot's
+// gravity compensation and its external-force estimate include it (the robot sank under it, 2026-12-09). The same
+// values as slave_config.hpp in airob-teleoperation. kToolMassKg = 0 leaves the robot's load as it is.
+constexpr double kToolMassKg = 0.62;           // kg, weighed on Max 2026-12-14: tool 6.17-6.25 N - no-tool 0.10 N (z)
+constexpr double kToolCenterOfMassZM = 0.13;   // m from the flange face, ESTIMATE (half of 26 cm), balance point
+constexpr double kToolLengthM = 0.26;          // m
+constexpr double kToolRadiusM = 0.04;          // m, ESTIMATE
 constexpr double kCollisionThreshold = 35.0;
 constexpr double kBaselineTranslationalStiffness = 500.0;  // N/m, reference of the damping law
 constexpr double kBaselineTranslationalDamping = 20.0;     // Ns/m
@@ -741,6 +748,14 @@ int main(int argc, char** argv) {
     franka::Robot robot(robot_ip);
     std::cerr << "[FRANKA] Connected.\n";
     setDefaultBehavior(robot);
+    if (kToolMassKg > 0.0) {
+      const double m = kToolMassKg;
+      const double i_xy = m * (3.0 * kToolRadiusM * kToolRadiusM + kToolLengthM * kToolLengthM) / 12.0;
+      const double i_z = 0.5 * m * kToolRadiusM * kToolRadiusM;
+      robot.setLoad(m, {{0.0, 0.0, kToolCenterOfMassZM}}, {{i_xy, 0.0, 0.0, 0.0, i_xy, 0.0, 0.0, 0.0, i_z}});
+      std::cerr << "[FRANKA] Tool load set: " << m << " kg, centre of mass " << 100.0 * kToolCenterOfMassZM
+                << " cm from the flange.\n";
+    }
 
     std::cout << "[PERTURBATION] " << (console_mode ? "console trials" : "trials started from MOSAIC (port 50900)")
               << " | K_r=" << kRobotTranslationalStiffness << " N/m, " << 0.5 * kRotationTrialStiffness
