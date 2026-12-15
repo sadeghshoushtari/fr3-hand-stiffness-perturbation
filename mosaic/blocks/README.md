@@ -48,6 +48,56 @@ at the session posture or at the posture from the IMUs. Format `stiffness_projec
 session posture, direction -1 for both pairs; `projection/fit_model_from_perturbation.py`) is still read, without the
 IMU posture.
 
+## Projection chain after Sierotowicz and Castellini 2023 (since 2026-12-15)
+
+The new projection is a chain of small blocks instead of one model block (the blocks above stay until it replaces
+them). Muscle stiffness comes from the shear wave speed alone, the muscle Jacobian from the BodyRig posture and the
+muscle paths of a body model, and the chain stops in joint space; the robot's hand stiffness is taken to the same
+joint space for comparison (eq. 8 of the paper, joints with three revolute axes along the world axes):
+
+```
+Sensors (CrossCorrelation Joiner) -> WaveSpeed -> MuscleStiffness --\
+IMUs -> ArmPosture -----------------> MuscleGeometry ---------------> JointStiffness   K_joint = J_mus^T diag(k) J_mus
+                  \-----------------> ArmJacobian -> RobotToJoint                      K_q = J_arm^T K6 J_arm
+```
+
+| File | Block | In | Out |
+|---|---|---|---|
+| `ArmPosture.cs` | `ArmPosture` | the two IMU quaternions; body model file, `posture:90;90` until the IMUs run | posture in the BodyRig format, compass-free (gravity only, the 12-02 method), MoBL frames in the robot base frame (MuscleGeometry `torso:90;0;180`) |
+| `WaveSpeed.cs` | `WaveSpeed` | lags (samples) of the pairs, `features:0;3` | v = spacing * rate / abs(lag), m/s; lags below `lag_min` (3) keep the last speed |
+| `MuscleStiffness.cs` | `MuscleStiffness` | v per pair; body model file | k_i = scale * rho * v^2 * PCSA_i / l_opt_i, N/m |
+| `MuscleGeometry.cs` | `MuscleGeometry` | BodyRig; body model file, `segments`, `torso` | J_mus (M x 6), moment arm of each muscle about each joint axis |
+| `JointStiffness.cs` | `JointStiffness` | k and J_mus | K_joint (6 x 6, GH x y z, EL x y z) |
+| `ArmJacobian.cs` | `ArmJacobian` | BodyRig; `hand` offset | hand point and J_arm (6 x 6), rank 5 |
+| `RobotToJoint.cs` | `RobotToJoint` | J_arm; hand stiffness file (kt, kr or k6), 36-value input, or each PerturbationCalibration trial (kt and kr, empty handle skipped) | [trial, code, K_q (6 x 6)] |
+| `BodyModel.cs`, `BlockParams.cs` | | body model file reader, Params and matrix helpers | |
+
+The body model file (`body_model/1`) is written by `projection/make_body_model.py` from MoBL-ARMS
+(`MoBL_ARMS_module2_4_allmuscles.osim`): `projection/body_model_mobl_arms.json` has the biceps pair (BIClong,
+BICshort) and the forearm pair (FCR, FCU, PL, FDSL, FDSR; the flexors that start below the elbow cross only the
+wrist, which is not modelled, and are left out), PCSA and optimal fibre length from Holzbaur et al. 2005, path points
+in the torso, humerus and ulna frames of the reference pose (arm hanging). `ArmPosture` builds the posture in these
+frames from gravity alone; the compass heading of the IMU nodes is not used (on 12-15 it jumped by up to 141 deg
+between the two IMUs after free movement). MOSAIC's BodyRig can feed the chain instead (profile links = the file's
+`links`, DH offsets = each IMU in its segment's frame), but it uses the compass headings.
+
+In `session_calibration.json` (since 12-15) the chain runs live during the calibration, with
+`PerturbationCalibration` on `model:none`; its trial output now carries the rotational 3 x 3 as well
+([trial, code, cycles, kt (6 values), kr (6 values)]).
+
+Install: copy the nine files to `MOSAIC/MOSAIC/Models/Elastography/` and add to the `switch` of `BlockFactory.Create`
+(`run/session.sh` does both on the robot PC: `run/register_blocks.py` adds the entries next to VibratorSwitch):
+
+```csharp
+"wavespeed" => (typeof(Models.Elastography.WaveSpeed), () => Models.Elastography.WaveSpeed.ConfigureInput(sp, m)),
+"musclestiffness" => (typeof(Models.Elastography.MuscleStiffness), () => Models.Elastography.MuscleStiffness.ConfigureInput(sp, m)),
+"musclegeometry" => (typeof(Models.Elastography.MuscleGeometry), () => Models.Elastography.MuscleGeometry.ConfigureInput(sp, m)),
+"jointstiffness" => (typeof(Models.Elastography.JointStiffness), () => Models.Elastography.JointStiffness.ConfigureInput(sp, m)),
+"armjacobian" => (typeof(Models.Elastography.ArmJacobian), () => Models.Elastography.ArmJacobian.ConfigureInput(sp, m)),
+"robottojoint" => (typeof(Models.Elastography.RobotToJoint), () => Models.Elastography.RobotToJoint.ConfigureInput(sp, m)),
+"armposture" => (typeof(Models.Elastography.ArmPosture), () => Models.Elastography.ArmPosture.ConfigureInput(sp, m)),
+```
+
 ## Install into MOSAIC (robot PC)
 
 1. Copy the eleven `.cs` files above (or `ln -sf` them, as on the robot PC; `Gsv8Reader.cs` and `Gsv8Serial.cs` are new since 2026-12-02, `VibratorLink.cs` and `VibratorSwitch.cs` since 2026-12-04) to `MOSAIC/MOSAIC/Models/Elastography/` (`HandModel.cs` is new since
@@ -152,6 +202,12 @@ All run without the robot. On the development laptop the C# projects are built w
   weight, robot 15 % softer than it reports: the fit must find the true operator. `loadcell-wrong`: mounting
   configured wrong: REDO with the true frame.
 - `test/replay/`: `MosaicPipelineRunner` runs a pipeline JSON without the GUI and presses card buttons at given times.
+- `test/projection/`: `dotnet run -- <body_model.json>`: the projection chain blocks with a stand-in for BaseBlock
+  (`MosaicStub.cs`): WaveSpeed values, MuscleStiffness, MuscleGeometry against the finite-difference length change of
+  every muscle path (J = -dl/dtheta), JointStiffness, ArmJacobian against the hand motion per joint rotation (rank 5),
+  RobotToJoint; prints the moment arms at arm hanging, elbow 90 deg (biceps 4.6 cm about the elbow).
+  `run_pipeline_check.sh <runner dll> <work dir>`: the same chain in MOSAIC (UDPClient, Projector, Joiner, BodyRig)
+  fed by `send_fake_inputs.py`, every block log compared with numpy (`make_pipeline_check.py`).
 - `test/session/run_session_test.sh` (outdated since the 12-04 board format; not updated): both session pipelines in MOSAIC against a simulated operator, board and IMUs
   with known model parameters, with `perturbation.cpp` built against the libfranka stub `test/robot_stub` (handle mass
   and hand spring) running the pushes (`make_scenario.py`, `simulate_session.py`); `check_session.py` compares the

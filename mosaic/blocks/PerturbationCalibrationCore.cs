@@ -101,7 +101,8 @@ public sealed class PerturbationCalibrationCore
         public double[] RotationCommandRange { get; set; } =
             (double[])StiffnessProjectionModel.SlaveRotationRange.Clone();     // Nm/rad
         public int MinCycles { get; set; } = 3;
-        /// <summary>"hand" (format 4, both commands from the projection) or "groups" (format 2).</summary>
+        /// <summary>"hand" (format 4, both commands from the projection), "groups" (format 2) or "none" (no fit: the
+        /// trials are identified, checked and saved for the projection chain).</summary>
         public string ModelKind { get; set; } = "hand";
         /// <summary>Hand model: "mean" (mean of the diagonal) or "volume" (cube root of the determinant).</summary>
         public string Reduction { get; set; } = "mean";
@@ -852,6 +853,12 @@ public sealed class PerturbationCalibrationCore
     {
         if (_trialCode is not null)
             CloseTrial();
+        if (_o.ModelKind == "none")
+        {
+            Log("model none: trials identified and saved, no model fitted (the projection chain uses them)");
+            SaveSession(null);
+            return null;
+        }
         var withK = Trials.Where(t => t.K is not null && !_validationTrials.Contains(t.Number)).ToList();
         var empty = withK.Where(t => t.Code < -0.5).ToList();
         var muscle = withK.Where(t => t.Code > -0.5).ToList();
@@ -1249,6 +1256,13 @@ public sealed class PerturbationCalibrationCore
         _check = CheckTrials(Trials.Where(t => !_validationTrials.Contains(t.Number)).ToList(), new[] { PairName(0), PairName(1) });
         foreach (var line in _check.Lines)
             Log("CHECK " + line);
+        if (_o.ModelKind == "none")
+        {
+            Log($"VERDICT: {_check.Verdict} - " + (_check.Verdict == "GOOD"
+                ? "both pairs separate relaxed from max and the effort rose: the trials are usable"
+                : string.Join("; ", _check.Actions) + "; then repeat the trials"));
+            return;
+        }
         Log($"VERDICT: {_check.Verdict} - " + _check.Verdict switch
         {
             "GOOD" => "both clips separate relaxed from max and the effort rose; run the validation trials (relaxed, "

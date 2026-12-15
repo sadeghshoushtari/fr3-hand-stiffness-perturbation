@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Checks the projection blocks (WaveSpeed, MuscleStiffness, MuscleGeometry, JointStiffness, ArmJacobian,
+       RobotToJoint) with a stand-in for MOSAIC's BaseBlock (MosaicStub.cs), without MOSAIC. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../ArmModel.cs" />
+    <Compile Include="../../BlockParams.cs" />
+    <Compile Include="../../BodyModel.cs" />
+    <Compile Include="../../WaveSpeed.cs" />
+    <Compile Include="../../MuscleStiffness.cs" />
+    <Compile Include="../../MuscleGeometry.cs" />
+    <Compile Include="../../JointStiffness.cs" />
+    <Compile Include="../../ArmJacobian.cs" />
+    <Compile Include="../../RobotToJoint.cs" />
+    <Compile Include="../../ArmPosture.cs" />
+  </ItemGroup>
+</Project>

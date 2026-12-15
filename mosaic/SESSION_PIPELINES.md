@@ -7,7 +7,9 @@ Two MOSAIC pipelines share one model file (`stiffness_projection.json`):
   identifies the hand stiffness per trial and fits the model. Sensor input since 2026-12-04: both pairs, the biceps
   delay and the forearm delay joined (`input:lag`, `features:0;3`), for the two-drive hand model (model file format
   4: the biceps pair drives the arm muscles, the forearm pair the forearm muscles and the wrist).
-  The fit writes the model file.
+  The fit writes the model file. Since 2026-12-15 the calibration runs with `model:none` (no fit, the trials are
+  identified, checked and saved) and the projection chain after Sierotowicz and Castellini 2023 runs live next to it
+  (blocks Posture to JointFromRobot below; `mosaic/blocks/README.md`, projection chain).
 - `session_run.json`: every teleoperation session. MOSAIC reads the sensors and IMUs, sets the session reference
   (relaxed phase and index direction of this mounting), computes the hand stiffness with the fitted model and sends
   it to the slave.
@@ -32,6 +34,13 @@ slave), which must never run at the same time.
 | Effort | Trigger | yes | operator state of the trial: empty (-1), relaxed (0), medium (0.5), max (1). Start capture starts the trial on the robot; the fit runs by itself after the first max trial, later trials validate the model |
 | Robot | UDPClient | yes | sends the Effort code to the perturbation program (port 50900), receives its state (port 50910) |
 | Calibration | PerturbationCalibration | custom | `force:loadcell;-1`, `loadcell_frame:0;0;0`, `loadcell_origin:0;0;0`: force and moment of each step from the load cell (sensor axes -> flange axes by roll;pitch;yaw in deg, sign -1 = the sensor reports the hand's force on the handle, as in the 11-25 press test); the robot spring's force is kept per step for the load cell check; per step: dx, dF; per trial: identified K and the mean IMU posture (`posture:imu;90;90`; 90/90 is only the reference posture written to the model file) (the trial ends when the robot's trial ends); fit after the first max trial: quality check (GOOD / WEAK / REDO), relaxed reference, direction, scale and index window per pair, model parameters, writes the model file; validation trials after it: predicted vs measured K, validation verdict (PASS / FAIL / REPEAT VALIDATION). Param `handle_offset:0;0;-0.12`: middle of the fist 12 cm below the robot flange (the handle is 26 cm long, the hand holds its upper part; the calibrations agree, fitted lever 4-12 cm) |
+| Posture | ArmPosture | custom (12-15) | the two IMU quaternions (IMU) -> upper-arm and elbow angle (compass-free, same method as above) -> the MoBL-ARMS segment frames in the robot base frame; session posture 90/90 until the IMUs send; recorded (last two values: upper arm and elbow angle in deg) |
+| Speed | WaveSpeed | custom (12-15) | the two delays (Sensors) -> wave speed per pair, v = 0.02 m x 4100 /s / abs(lag); a lag below 3 samples (vibrator off) keeps the last speed; recorded |
+| Muscles | MuscleStiffness | custom (12-15) | k_i = 3 x 1060 x v^2 x PCSA_i / l_opt_i per muscle (MoBL-ARMS body model: BIClong, BICshort from the biceps pair; FCR, FCU, PL, FDSL, FDSR from the forearm pair); recorded |
+| Geometry | MuscleGeometry | custom (12-15) | posture -> muscle Jacobian (moment arms of each muscle about the shoulder and elbow axes) |
+| Joints | JointStiffness | custom (12-15) | K_joint = J_m^T diag(k) J_m, 6 x 6 (shoulder and elbow, 3 axes each), Nm/rad; recorded |
+| Arm | ArmJacobian | custom (12-15) | posture -> hand point and arm Jacobian (6 x 6) |
+| JointFromRobot | RobotToJoint | custom (12-15) | per finished calibration trial: the robot-identified hand stiffness (translational and rotational 3 x 3) -> K_q = J_arm^T K6 J_arm at the posture at the end of the trial, the same joint axes as Joints; recorded ([trial, code, 36 values]); the empty handle is skipped |
 | Session | Trigger | yes | run: relaxed (0) and tense (1) captures set the reference and direction of this mounting |
 | Stiffness | StiffnessProjection | custom | both delays (Sensors) + posture (IMU, else session posture) -> hand stiffness; the input layout (lag, sample rate, feature indices) comes from the model file |
 | Commands | Projector | yes | selects the two commands (elements 10, 11): the operator's translational and rotational stiffness from the hand model (6x6 hand stiffness at the handle, each 3x3 block reduced to one number) with its relaxed..max span mapped linearly onto the slave's range, 500-1000 N/m (300-700 until 2026-12-08) and 20-40 Nm/rad (slave gain 40-80, of which half acts). The valid flag (element 9) is not sent yet: the slave on the tele-impedance-sensors branch accepts exactly 2 doubles |
@@ -161,6 +170,10 @@ that sent its last command (port 4210), straight to MOSAIC, and the IMUs stream 
      also makes the verdict REDO. `loadcell_origin:x;y;z`: the sensor's measuring origin in the flange frame (m,
      default 0;0;0; it moves the moments to the flange, a few cm change the turn moments by about 1 %). If the load
      cell sends nothing for 0.2 s, Terminal 3 prints it and those samples are left out.
+   With `model:none` (since 12-15) step 6 stops after the check: `VERDICT: GOOD - both pairs separate relaxed from
+   max and the effort rose: the trials are usable` and `model none: trials identified and saved, no model fitted`;
+   the model file is not touched, there are no validation trials. Comparing Joints (sensor side) with JointFromRobot
+   (robot side) per trial is done offline.
 6. The fit runs by itself when the max trial is done: Terminal 3 prints `full effort trial done: checking the trials
    and fitting the model`, then the check of the trials:
    - `CHECK biceps (clip A): ...`, `CHECK triceps (clip B): ...`: share of packets with a phase in each trial (needs
@@ -196,7 +209,7 @@ Where the results go (`<thesis>` = `~/Mohammadsadegh_Shoushtaridehshal_Master_Th
 |---|---|---|
 | Calibration block (MOSAIC) | `<thesis>/mosaic_models/stiffness_projection.json` (previous one kept as `.bak`) | fitted model, read by the run pipeline |
 | Calibration block (MOSAIC) | `<thesis>/mosaic_logs/calibration/calibration_<date_time>.json` | per trial: each step (dx_d, dx, dF; load cell mode also the robot spring's `robot` and the load cell's own `sensor` differences), K, the load cell check result, mean phases, phase scatter and packets; after fit: the model and the check verdict; after validation: the validation verdict |
-| MOSAIC blocks with a Path | `<thesis>/mosaic_logs/calibration/*.csv` | MOSAIC's own recording of the Board (raw packets), Robot, IMU and LoadCell streams |
+| MOSAIC blocks with a Path | `<thesis>/mosaic_logs/calibration/*.csv` | MOSAIC's own recording of the Board (raw packets), Robot, IMU and LoadCell streams; since 12-15 also Posture, Speed, Muscles, Joints (sensor side) and JointFromRobot (robot side, one row per trial) |
 | `./perturbation` | `<thesis>/fr3-hand-stiffness-perturbation/perturbation_logs/<date_time>/robot.csv`, `trials.csv` | raw robot data at 1 kHz, trial start and end |
 
 ## Teleoperation session, step by step

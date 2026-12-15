@@ -153,11 +153,24 @@ check_mosaic() {
   else
     bad "MOSAIC: blocks not registered in BlockFactory.cs (mosaic/blocks/README.md, step 2)"
   fi
+  # the projection chain blocks (2026-12-15): registered next to "vibratorswitch" in this PC's MOSAIC (local edit)
+  local chain=(WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture) b todo=() forced=false
+  for b in "${chain[@]}"; do grep -q "\"${b,,}\"" "$factory" 2>/dev/null || todo+=("$b"); done
+  if [ ${#todo[@]} -eq 0 ]; then
+    ok "MOSAIC: projection chain blocks registered"
+  elif $DRY; then
+    echo "        (dry run: would register in BlockFactory.cs: ${todo[*]})"
+  elif python3 "$CAL/run/register_blocks.py" "$factory" "${todo[@]}"; then
+    ok "MOSAIC: registered in BlockFactory.cs: ${todo[*]}"
+    forced=true  # rebuild below
+  else
+    bad "MOSAIC: could not register ${todo[*]} in BlockFactory.cs (mosaic/blocks/README.md, projection chain)"
+  fi
   local dll src tfm
   tfm=$(mosaic_tfm)
   dll=$(find "$MOSAIC/MOSAIC.Desktop/bin" -name MOSAIC.dll -path "*$tfm*" -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)
   src=$(find -L "$el" -name '*.cs' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1)
-  if [ ${#missing[@]} -eq 0 ] && [ ${#changed[@]} -eq 0 ] && [ -n "$dll" ] && [ "$dll" -ge "${src:-0}" ]; then
+  if ! $forced && [ ${#missing[@]} -eq 0 ] && [ ${#changed[@]} -eq 0 ] && [ -n "$dll" ] && [ "$dll" -ge "${src:-0}" ]; then
     ok "MOSAIC: all $(ls "$CAL"/mosaic/blocks/*.cs | wc -l) blocks of this repository installed, build ($tfm) is newer"
     return
   fi
@@ -516,6 +529,7 @@ start_session() {
   touch "$DIR/.start"
   echo "$KIND $DIR" >"$CURRENT"
   cp -p "$MODELS/stiffness_projection.json" "$DIR/model/before.json" 2>/dev/null
+  mkdir -p "$MODELS" && cp "$CAL/projection/body_model_mobl_arms.json" "$MODELS/"  # projection chain (session_calibration.json)
   {
     echo "# $KIND session $stamp"
     echo
