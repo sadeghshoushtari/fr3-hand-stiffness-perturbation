@@ -22,7 +22,7 @@ namespace MOSAIC.Models.Elastography;
 /// "VibratorSwitch": {
 ///   "Type": "VibratorSwitch",
 ///   "Inputs": [ "Vibrator" ],
-///   "Params": [ "192.168.137.50", "50601" ],
+///   "Params": [ "192.168.0.50", "50601" ],
 ///   "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
 /// }
 /// </code>
@@ -149,7 +149,7 @@ public sealed class VibratorSwitch : BaseBlock
         if (state is null)
         {
             if (!_silent)
-                Report($"NO REPLY from the board at {_link.Host}:{_link.Port} (powered, on the hotspot?)");
+                Report($"NO REPLY from the board at {_link.Host}:{_link.Port} (powered, on the router's Wi-Fi?)");
             _silent = true;
             lock (_lock) _board = null;
             return;

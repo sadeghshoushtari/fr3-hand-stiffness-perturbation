@@ -88,7 +88,7 @@ triceps in formats 1-3) (0 = relaxed, 1 = strongest
 calibration trial, capped at 1.5), valid (0 = packet without a usable phase: values of the last valid packet),
 translational command (N/m) and rotational command (Nm/rad) from the `commands` of the model file. Formats 3 and 4:
 the reduced translational and rotational block of the hand model at the two indices, their span human_low..human_high (the
-model at the relaxed and at the max calibration trials) mapped linearly onto the slave's range (min..max: 300-700
+model at the relaxed and at the max calibration trials) mapped linearly onto the slave's range (min..max: 500-1000
 N/m, 20-40 Nm/rad) and held at the ends. Format 2: the operator's overall stiffness c0 + c1 * mean sigma (a line
 fitted by the calibration to the mean of the diagonal of its trials), mapped the same way. Model files from before the span mapping
 (no human_low/high, written by the calibration blocks before 2026-11-21) still load: their span is taken as mean
@@ -100,7 +100,11 @@ phase and trial number that define the cycles and the end of a trial), LoadCell,
 empty, 0 relaxed, 0..1 effort; 9 fits again). The fit runs by itself after the first trial at code 1; later trials are validation trials (predicted vs measured stiffness). A Stimulus block can drive the cycles instead (`plan:` input). Output per trial: trial, code, cycles, K entries; after the fit: -1, 9, trials, then a0, b, s_w, c_r (hand model)
 or (a, b) per group (group model). The trials, the robot holds seen in each step, and the fit are also written to
 `calibration_<date_time>.json` in the block's `Path`. Options of the hand model: `model:hand|groups`,
-`reduction:mean|volume`, `handle_offset:x;y;z` (handle centre - flange, m, base frame), `ridge:0.3`.
+`reduction:mean|volume`, `handle_offset:x;y;z` (handle centre - flange, m, base frame), `ridge:0.3`. Force source
+`force:robot|wrench|loadcell[;sign]`; the session pipeline uses `force:loadcell;-1` with `loadcell_frame:r;p;y` (deg,
+sensor axes -> flange axes) and `loadcell_origin:x;y;z` (m, flange frame): translation dF and rotation dM (moved to
+the flange) from the load cell, and after each trial with the hand a check of the mounting against the robot
+spring's forces (REDO with the measured frame and sign if it is more than 15 deg off).
 
 `VibratorSwitch` (Params: board address, command port; options `poll_s:2`, `timeout_ms:300`, `tries:5`): input a
 Trigger card, `"Vibrator": {"Type": "Trigger", "Params": ["on:1", "off:0"]}`. Start capture with `on` sends `start`,
@@ -122,6 +126,12 @@ All run without the robot. On the development laptop the C# projects are built w
 - `test/lag/`: `dotnet run`: the lag input (conversion, vectors without a delay, calibration fit with the delay
   rising and falling with effort, model file, run: sigma, no wrap, held vector, commands), one pair read
   (`single`).
+- `test/twopair/`: `dotnet run`: both sensor pairs as mounted since 2026-12-04 (biceps = element 0, forearm = element 3,
+  `features:0;3`) on artificial data with a known answer: the artificial operator is the hand model with known
+  parameters, the artificial robot streams the perturbation program's 22-value state (12 translation and 6 rotation
+  steps per trial), the artificial delays follow the 12-04 arm run. Calibration (empty, relaxed, medium, max, then
+  validation), model file, run; the commands over a 5 x 5 grid of biceps and forearm efforts must match the true
+  operator's commands on 500-1000 N/m and 20-40 Nm/rad.
 - `test/gsv8/`: `dotnet run`: `Gsv8Reader` on a made-up GSV-8 byte stream (noise, answer frame, broken frame, int16
   frame, random chunk sizes)
 - `test/vibrator/`: `dotnet run`: `VibratorLink` against a fake board with the firmware's command rules (on, off,
@@ -136,8 +146,13 @@ All run without the robot. On the development laptop the C# projects are built w
   calibration with the force from the robot spring and from the FR3 wrench, the hand-model fit against
   `HandModel.fit`, and `PerturbationCalibrationCore.Replay` of each logged session against
   `projection/refit_calibration.py` on the same trials (-v prints the calibration log of the replay).
+- `test/twopair/`: `dotnet run -- robot|loadcell|loadcell-wrong`: both sensor pairs on artificial data with a known
+  operator, calibration (empty, relaxed, medium, max, validation) through the core, model file, run over a 5 x 5
+  effort grid. `loadcell`: artificial load cell turned 90 deg, 3 cm below the flange, with offsets and the tool
+  weight, robot 15 % softer than it reports: the fit must find the true operator. `loadcell-wrong`: mounting
+  configured wrong: REDO with the true frame.
 - `test/replay/`: `MosaicPipelineRunner` runs a pipeline JSON without the GUI and presses card buttons at given times.
-- `test/session/run_session_test.sh`: both session pipelines in MOSAIC against a simulated operator, board and IMUs
+- `test/session/run_session_test.sh` (outdated since the 12-04 board format; not updated): both session pipelines in MOSAIC against a simulated operator, board and IMUs
   with known model parameters, with `perturbation.cpp` built against the libfranka stub `test/robot_stub` (handle mass
   and hand spring) running the pushes (`make_scenario.py`, `simulate_session.py`); `check_session.py` compares the
   identified stiffness, the session reference, the fit (with `StiffnessModel.fit` on the same trials) and the live

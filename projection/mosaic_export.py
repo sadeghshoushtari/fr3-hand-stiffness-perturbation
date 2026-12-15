@@ -202,7 +202,7 @@ def stiffness(data, sigma, geo=None):
     return 0.5 * (kc + kc.T)
 
 
-SLAVE_TRANSLATION_RANGE = (300.0, 700.0)  # N/m, teleoperation Slave/slave_config.hpp
+SLAVE_TRANSLATION_RANGE = (500.0, 1000.0)  # N/m, teleoperation slave_config.hpp (300-700 until 2026-12-09)
 SLAVE_ROTATION_RANGE = (20.0, 40.0)  # Nm/rad: slave gain 40-80, half of it acts for small angles
 
 

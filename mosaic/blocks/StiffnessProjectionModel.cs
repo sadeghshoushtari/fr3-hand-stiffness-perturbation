@@ -34,9 +34,9 @@ namespace MOSAIC.Models.Elastography;
 /// Output: kxx, kyy, kzz, kxy, kxz, kyz, k_volume (cube root of det), sigma_biceps, sigma_triceps, valid,
 /// k_translation_cmd (N/m), k_rotation_cmd (Nm/rad). The two commands are the slave's stiffness: the operator's overall
 /// translational and rotational stiffness (mean of the diagonal), c0 + c1 (sigma_biceps + sigma_triceps) / 2 from
-/// the calibration, with its relaxed..max span mapped linearly onto the slave's range (default 300-700 N/m and
+/// the calibration, with its relaxed..max span mapped linearly onto the slave's range (default 500-1000 N/m and
 /// 20-40 Nm/rad; "commands" of the model file, see CommandMap); without them the translational command is
-/// clip(k_volume, 300, 700) and the rotational one 20.
+/// clip(k_volume, 500, 1000) and the rotational one 20.
 /// Format 3: kxx..kyz and k_volume are the translational block of K6; the commands map the reduced translational and
 /// rotational blocks of K6 (the operator's stiffness, <see cref="HandModel.Scalars"/>) by the spans of "commands"
 /// (<see cref="CommandMap.Map"/>); without them the reduced values clipped to the slave's range.
@@ -50,7 +50,7 @@ public sealed class StiffnessProjectionModel
     public const string Format3 = HandModel.Format3;
     /// <summary>Hand model with a drive per muscle group and wrist joint (pairs biceps and forearm since 12-01).</summary>
     public const string Format4 = HandModel.Format;
-    public const int OutputLength = 12;
+    public const int OutputLength = 17;
     public const int ValidIndex = 9;
     /// <summary>Pair names of formats 1-3; a format-4 file names its own (<see cref="PairNames"/>).</summary>
     public static readonly string[] Pairs = { "biceps", "triceps" };
@@ -58,6 +58,9 @@ public sealed class StiffnessProjectionModel
     {
         "kxx", "kyy", "kzz", "kxy", "kxz", "kyz", "k_volume", "sigma_biceps", "sigma_triceps", "valid",
         "k_translation_cmd", "k_rotation_cmd",
+        // display only (appended 2026-12-14, the indices above are unchanged): rotational diagonal of the hand
+        // stiffness (Nm/rad, 0 for formats 1 and 2) and the posture the model used (deg)
+        "krx", "kry", "krz", "upper_arm_deg", "elbow_deg",
     };
 
     /// <summary>Overall stiffness of the operator, Line = C0 + C1 * mean sigma (N/m or Nm/rad, fitted to the
@@ -74,10 +77,11 @@ public sealed class StiffnessProjectionModel
             : Min;
     }
 
-    /// <summary>Slave range (teleoperation repository, Slave/slave_config.hpp): translational 300-700 N/m; rotational
+    /// <summary>Slave range (teleoperation repository, SlaveTeleImpedance/slave_config.hpp): translational 500-1000 N/m
+    /// (300-700 until 2026-12-08; model files keep the range they were calibrated with); rotational
     /// gain 40-80, i.e. 20-40 Nm/rad (the slave's quaternion orientation law gives half its gain for small angles).
     /// Used when the model file has no command maps.</summary>
-    public static readonly double[] SlaveTranslationRange = { 300.0, 700.0 }, SlaveRotationRange = { 20.0, 40.0 };
+    public static readonly double[] SlaveTranslationRange = { 500.0, 1000.0 }, SlaveRotationRange = { 20.0, 40.0 };
 
     /// <summary>One muscle group: members (muscle indices), driver weights over <see cref="Pairs"/>, u = a + b drive.</summary>
     public sealed record Group(string Name, int[] Members, double[] Weights, double A, double B);
@@ -116,6 +120,7 @@ public sealed class StiffnessProjectionModel
     private double[,,] _h;     // M x 4 x 4
     private readonly int _single;  // index into Pairs, or -1
     private double[]? _last;
+    private double? _upperArmDeg, _elbowDeg;  // posture of the last SetPosture (IMUs), else the session posture
 
     public Group[] Groups { get; private set; }
     public IndexDefinition Index { get; }
@@ -309,6 +314,9 @@ public sealed class StiffnessProjectionModel
             Hand.SetPosture(posture);
         else
             (_j, _jm, _h) = Unpack(_arm.Geometry(posture));
+        // upper arm raised forward from vertical (the bone points along -y of the upper-arm frame), elbow flexion
+        _upperArmDeg = Math.Atan2(posture.UpperArm[0, 1], posture.UpperArm[2, 1]) * 180.0 / Math.PI;
+        _elbowDeg = posture.ElbowAngle * 180.0 / Math.PI;
         return true;
     }
 
@@ -339,6 +347,7 @@ public sealed class StiffnessProjectionModel
             kc[0, 0], kc[1, 1], kc[2, 2], kc[0, 1], kc[0, 2], kc[1, 2], volume, sigma[0], sigma[1], 1.0,
             TranslationCommand?.Eval(sigma) ?? Math.Clamp(volume, SlaveTranslationRange[0], SlaveTranslationRange[1]),
             RotationCommand?.Eval(sigma) ?? SlaveRotationRange[0],
+            0.0, 0.0, 0.0, _upperArmDeg ?? SessionUpperArmDeg, _elbowDeg ?? SessionElbowDeg,
         };
         return (double[])_last.Clone();
     }
@@ -361,13 +370,15 @@ public sealed class StiffnessProjectionModel
             return null;
         var kt = HandModel.Block(k6, 0);
         double det = Det3(kt);
-        double kT = HandModel.Reduce(kt, Hand.Reduction), kR = HandModel.Reduce(HandModel.Block(k6, 3), Hand.Reduction);
+        var kr = HandModel.Block(k6, 3);
+        double kT = HandModel.Reduce(kt, Hand.Reduction), kR = HandModel.Reduce(kr, Hand.Reduction);
         return new[]
         {
             kt[0, 0], kt[1, 1], kt[2, 2], kt[0, 1], kt[0, 2], kt[1, 2], det > 0 ? Math.Cbrt(det) : 0.0, sigma[0], sigma[1],
             1.0,
             TranslationCommand?.Map(kT) ?? Math.Clamp(kT, SlaveTranslationRange[0], SlaveTranslationRange[1]),
             RotationCommand?.Map(kR) ?? Math.Clamp(kR, SlaveRotationRange[0], SlaveRotationRange[1]),
+            kr[0, 0], kr[1, 1], kr[2, 2], _upperArmDeg ?? SessionUpperArmDeg, _elbowDeg ?? SessionElbowDeg,
         };
     }
 

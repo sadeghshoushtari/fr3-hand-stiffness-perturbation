@@ -17,5 +17,6 @@
     <Compile Remove="lag/**" />
     <Compile Remove="gsv8/**" />
     <Compile Remove="vibrator/**" />
+    <Compile Remove="twopair/**" />
   </ItemGroup>
 </Project>

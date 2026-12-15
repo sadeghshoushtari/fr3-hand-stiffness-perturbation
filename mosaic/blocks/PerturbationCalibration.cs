@@ -27,6 +27,8 @@ namespace MOSAIC.Models.Elastography;
 /// Params[0]: model file to write. Further Params, "key:value":
 ///   force:robot | force:wrench[;sign] | force:loadcell[;sign]   restoring force (default robot; sign default +1 for
 ///       wrench, the FR3 convention, and -1 for loadcell)
+///   loadcell_frame:&lt;roll&gt;;&lt;pitch&gt;;&lt;yaw&gt; (deg; load cell axes -> flange axes, R = Rz(yaw) Ry(pitch) Rx(roll);
+///       default 0;0;0), loadcell_origin:x;y;z (the load cell's measuring origin in the flange frame, m; default 0;0;0)
 ///   posture:fixed;&lt;upper arm deg&gt;;&lt;elbow deg&gt; | posture:imu;&lt;upper arm deg&gt;;&lt;elbow deg&gt;
 ///       (imu: trial posture from the IMU input, the angles are the session posture written to the model file)
 ///   axes:xyz (Cartesian axes fitted), arm:0.30;0.27;0.07 (upper arm, forearm, hand in m), index:phase|speed2,
@@ -35,7 +37,7 @@ namespace MOSAIC.Models.Elastography;
 ///   second and channel), features:&lt;biceps&gt;;&lt;triceps&gt; (indices in the sensor vector, a pair's cos and sin
 ///   separated by a comma; lag: one index per pair, -1 = pair not read; defaults 8,9;10,11 and 0;3),
 ///   drive_hz:45, spacing_m:0.02, lag_offset_deg:0, single:biceps|triceps, settle_s:0.4 (rest settling),
-///   capture_settle_s:0.35 (hold settling), min_cycles:3, range_t:300;700 (N/m) and range_r:20;40 (Nm/rad) (slave
+///   capture_settle_s:0.35 (hold settling), min_cycles:3, range_t:500;1000 (N/m) and range_r:20;40 (Nm/rad) (slave
 ///   ranges of the translational and rotational commands: the operator's relaxed..max span is mapped onto them),
 ///   model:hand|groups (hand, default: the two-pair hand model, model file format 3, both commands from the
 ///   projection; groups: the group model of format 2 with the command lines), reduction:mean|volume (hand model, how
@@ -113,6 +115,16 @@ public sealed class PerturbationCalibration : BaseBlock
                 case "reduction": opt.Reduction = value.ToLowerInvariant(); break;
                 case "handle_offset": opt.HandleOffsetM = v.Select(Num).ToArray(); break;
                 case "ridge": opt.Ridge = Num(value); break;
+                case "loadcell_frame":
+                    if (v.Length != 3)
+                        throw new ArgumentException("[PerturbationCalibration] loadcell_frame needs roll;pitch;yaw in deg");
+                    opt.LoadCellRotation = PerturbationCalibrationCore.FromRpy(Num(v[0]), Num(v[1]), Num(v[2]));
+                    break;
+                case "loadcell_origin":
+                    opt.LoadCellOriginM = v.Select(Num).ToArray();
+                    if (opt.LoadCellOriginM.Length != 3)
+                        throw new ArgumentException("[PerturbationCalibration] loadcell_origin needs x;y;z in m");
+                    break;
                 default:
                     if (_roles.ContainsKey(key)) _roles[key] = value;
                     else throw new ArgumentException($"[PerturbationCalibration] unknown parameter '{key}'");
@@ -128,10 +140,20 @@ public sealed class PerturbationCalibration : BaseBlock
         if (opt.HandleOffsetM.Length != 3)
             throw new ArgumentException("[PerturbationCalibration] handle_offset needs x;y;z in m");
         _core = new PerturbationCalibrationCore(opt) { Log = Report };
-        Report($"model file {opt.ModelPath}, force {opt.ForceMode}, posture "
+        Report($"model file {opt.ModelPath}, force {opt.ForceMode}"
+               + (opt.ForceMode == "loadcell"
+                   ? $" (sign {(opt.ForceSign ?? -1):+0;-0}, frame roll/pitch/yaw "
+                     + string.Join(";", RpyText(opt.LoadCellRotation)) + $" deg, origin {string.Join(";", opt.LoadCellOriginM)} m)"
+                   : "") + ", posture "
                + (opt.ImuPosture ? "IMU" : $"fixed {opt.UpperArmDeg};{opt.ElbowDeg} deg") + $", axes {opt.Axes}, model "
                + opt.ModelKind + (opt.ModelKind == "hand"
                    ? $" (reduction {opt.Reduction}, handle offset {string.Join(";", opt.HandleOffsetM)} m)" : ""));
+    }
+
+    private static string[] RpyText(double[,] r)
+    {
+        var (a, b, c) = PerturbationCalibrationCore.Rpy(r);
+        return new[] { $"{a:F0}", $"{b:F0}", $"{c:F0}" };
     }
 
     public static PerturbationCalibration ConfigureInput(IServiceProvider sp, JsonModel m)

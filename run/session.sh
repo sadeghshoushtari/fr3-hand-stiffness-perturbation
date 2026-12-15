@@ -7,11 +7,12 @@
 #
 # 1. Checks: both repositories on their GitHub branch without local edits (offers the reset), perturbation /
 #    slave_ti / master_ti built from the current sources and MOSAIC built with every block of this repository (builds
-#    them if not), robot reachable, this PC on the board's network (192.168.137.1), the board answering on Wi-Fi with
-#    its vibrator off, UDP ports free, no program of an earlier session still running; teleoperation also the model
-#    file (format, date, calibration verdicts).
+#    them if not), robot reachable, this PC on the lab router's network (192.168.0.x), the board answering on Wi-Fi
+#    with its vibrator off, UDP ports free, no program of an earlier session still running; teleoperation also the
+#    model file (format, date, calibration verdicts).
 # 2. Starts everything in the tmux session "thesis", one pane per program, each pane logged to the session folder
-#    <thesis>/sessions/<date_time>_<kind>/ (with the git commits, the robot and sensor logs and the model file).
+#    <thesis>/sessions/<date_time>_<kind>/ (with the git commits, the robot and sensor logs and the model file). The
+#    window "imu" repeats the IMUs' start command every 5 s: they stop streaming about 20 s after the last one.
 # 3. The control pane (top left) lists the steps. The vibrator is switched on MOSAIC's Vibrator card (VibratorSwitch
 #    block) or with on / off + Enter in the control pane (the board takes only the exact words on/off/start/stop over
 #    UDP). q + Enter ends the session: robot programs stopped, vibrator off (confirmed by the board's reply), MOSAIC closed,
@@ -20,8 +21,8 @@
 #    the stop.
 #
 # --dry-run: the checks only, nothing changed or started. --test: on a PC without robot and board (stand-in programs,
-# no checks or builds), to try the panes and the shutdown. Environment: THESIS_DIR, ROBOT_IP, BOARD_IP, DOTNET,
-# SESSIONS_DIR override the defaults below.
+# no checks or builds), to try the panes and the shutdown. Environment: THESIS_DIR, ROBOT_IP, BOARD_IP, LAN_PREFIX,
+# DOTNET, SESSIONS_DIR override the defaults below.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -32,10 +33,12 @@ MOSAIC=$THESIS/mosaic-2.0/MOSAIC
 MODELS=$THESIS/mosaic_models
 MLOGS=$THESIS/mosaic_logs
 ROBOT_IP=${ROBOT_IP:-169.254.105.210}
-BOARD_IP=${BOARD_IP:-192.168.137.50}  # wearable board (sweep firmware) on the hotspot sadeghsurface, fixed address
-BOARD_CMD=50601                       # its command port: on/off/start/stop, reply "ok on" / "ok off"
-BOARD_DATA=4210                       # it sends its packets to PC_IP on this port (MOSAIC Board block)
-PC_IP=192.168.137.1                   # fixed in the firmware: this PC must have this address
+BOARD_IP=${BOARD_IP:-192.168.0.50}    # wearable board (sweep firmware, router build) on the lab router TP-Link_A998, fixed
+BOARD_CMD=50601                       # its command port: on/off/start/stop, reply "ok on" / "ok off" (any other text: state)
+BOARD_DATA=4210                       # it sends its packets on this port to the computer that sent its last command
+LAN_PREFIX=${LAN_PREFIX:-192.168.0.}  # the lab router's network (board, IMUs); this PC gets its address there by DHCP
+IMU_PORT=11000                        # IMU commands, broadcast to ${LAN_PREFIX}255
+IMU_START="ROT3on ROT42on ALL3on ALL42on"  # IMU 3 (upper arm, 11003), IMU 42 (forearm, 11042)
 DOTNET=${DOTNET:-$HOME/.dotnet/dotnet}
 [ -x "$DOTNET" ] || DOTNET=$(command -v dotnet || echo dotnet)
 TS=thesis  # tmux session
@@ -74,7 +77,7 @@ ask() {
 
 # processes of our programs, by command line (the repository path contains "perturbation", so match the binary)
 PATTERNS=('(^|/)perturbation( |$)' '(^|/)slave_ti( |$)' '(^|/)master_ti( |$)' 'MOSAIC\.Desktop'
-  'tank_logger\.py' 'teleop_logger\.py' 'stiffness_sender\.py')
+  'tank_logger\.py' 'teleop_logger\.py' 'stiffness_sender\.py' 'imu-keepalive')
 ours() {
   local p
   for p in "${PATTERNS[@]}"; do pgrep -af "$p"; done | grep -v -e "session\.sh" -e "pgrep" | sort -u
@@ -185,19 +188,33 @@ board_cmd() {  # word: sends it to the board's command port and prints the reply
   return 1
 }
 
-check_board() {  # the board sends to PC_IP:BOARD_DATA (fixed in the firmware) and takes commands on BOARD_CMD
-  if ip -4 -o addr show 2>/dev/null | grep -q " $PC_IP/"; then
-    ok "network: this PC is $PC_IP (the board sends its packets here, port $BOARD_DATA)"
+check_loadcell() {  # calibration: the LoadCell block (Gsv8Serial) cannot start without the amplifier's USB port
+  local dev
+  dev=$(grep -o '/dev/serial/by-id/[^"]*' "$CAL/mosaic/session_calibration.json" | head -1)
+  if [ -z "$dev" ]; then bad "load cell: no /dev/serial/by-id path in mosaic/session_calibration.json"; return; fi
+  if [ ! -e "$dev" ]; then bad "load cell: $dev missing (GSV-8 USB cable in this PC, amplifier on?)"; return; fi
+  if [ -r "$dev" ] && [ -w "$dev" ]; then ok "load cell: $(basename "$dev") present"; else bad "load cell: no access to $dev (user in group dialout?)"; fi
+}
+
+lan_ip() {  # this PC's address on the lab router's network, empty if it has none
+  ip -4 -o addr show 2>/dev/null | awk -v p="$LAN_PREFIX" '{split($4, a, "/"); if (index(a[1], p) == 1) {print a[1]; exit}}'
+}
+
+check_board() {  # the board takes commands on BOARD_CMD and sends its packets to the sender of the last one (BOARD_DATA)
+  local pc
+  pc=$(lan_ip)
+  if [ -n "$pc" ]; then
+    ok "network: this PC is $pc on the lab router (board and IMUs)"
   else
-    bad "network: this PC does not have $PC_IP, the address the board's firmware sends to (hotspot sadeghsurface)"
+    bad "network: this PC has no ${LAN_PREFIX}x address (router cable in the motherboard port enp0s31f6, NetworkManager profile \"router\")"
   fi
   local r
   if ! r=$(board_cmd status); then
-    bad "board: no reply from $BOARD_IP:$BOARD_CMD (board powered, on the hotspot sadeghsurface?)"
+    bad "board: no reply from $BOARD_IP:$BOARD_CMD (board powered, on the router's Wi-Fi TP-Link_A998?)"
     return
   fi
   case $r in
-    "ok off") ok "board: $BOARD_IP answers, vibrator off" ;;
+    "ok off") ok "board: $BOARD_IP answers, vibrator off; it now sends its packets to this PC" ;;
     "ok on")
       if $DRY; then
         warn "board: $BOARD_IP answers, vibrator ON (dry run: left as it is)"
@@ -278,7 +295,7 @@ stop_leftovers() {  # robot programs first, then the rest; INT, then TERM
   local p sig
   for sig in INT INT TERM; do
     for p in '(^|/)master_ti( |$)' '(^|/)slave_ti( |$)' '(^|/)perturbation( |$)' 'MOSAIC\.Desktop' \
-      'stiffness_sender\.py' 'tank_logger\.py' 'teleop_logger\.py'; do
+      'stiffness_sender\.py' 'tank_logger\.py' 'teleop_logger\.py' 'imu-keepalive'; do
       pkill -"$sig" -f "$p" 2>/dev/null
     done
     sleep 2
@@ -305,6 +322,35 @@ board_vib() {  # start|stop, from the control pane
   else
     echo "vibrator: NO REPLY from $BOARD_IP$([ "$1" = stop ] && echo ": press BOOT on the board")"
   fi
+}
+
+imu_keepalive() {  # runs in the imu pane: the IMUs stream only about 20 s after the last start command (checked
+  # 2026-12-07), so it is repeated every 5 s until Ctrl+C. Broadcast, so it needs Python (bash's /dev/udp cannot).
+  exec python3 -u - imu-keepalive "${LAN_PREFIX}255" "$IMU_PORT" $IMU_START <<'EOF'
+import socket, sys, time
+dest, port, words = sys.argv[2], int(sys.argv[3]), sys.argv[4:]
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+print(f"IMU start command ({' '.join(words)}) to {dest}:{port} every 5 s; the IMUs stop streaming about 20 s "
+      "after the last one. Ctrl+C ends.", flush=True)
+sent, failing = 0, False
+try:
+    while True:
+        try:
+            for w in words:
+                s.sendto(w.encode(), (dest, port))
+            sent += 1
+            if failing or sent == 1 or sent % 120 == 0:
+                print(time.strftime("%H:%M:%S"), "sent" if sent == 1 else f"sent ({sent} times so far)", flush=True)
+            failing = False
+        except OSError as e:
+            if not failing:
+                print(time.strftime("%H:%M:%S"), f"send failed: {e} (router cable?)", flush=True)
+            failing = True
+        time.sleep(5)
+except KeyboardInterrupt:
+    print("IMU start command stopped", flush=True)
+EOF
 }
 
 # panes carry their name in the pane option @name (programs can change the title, not this)
@@ -366,6 +412,7 @@ shutdown_session() {  # kind folder
     stop_pane master_tank C-c
     stop_pane teleop_logger C-c
   fi
+  stop_pane imu C-c 3
   $TEST || { [ -n "$(ours)" ] && { echo "  stopping what is left: $(ours | awk '{print $2}' | xargs)"; stop_leftovers; }; }
   board_stop
   sleep 0.5
@@ -384,6 +431,7 @@ checklist() {
     file=$CAL/mosaic/session_calibration.json
     cat <<EOF
 CALIBRATION   (panes: MOSAIC below, robot right; click a pane to type in it)
+ The IMUs' start command repeats in window "imu" (Ctrl+b w lists the windows); the IMUs stream only while it runs.
  Before: bench check on the laptop ended with VERDICT: BOTH PASS; Desk unlocked, FCI active; emergency stop in reach.
  1. MOSAIC window: File -> Open -> $file
  2. robot pane: hands off the handle, press Enter (home move); wait for "Ready".
@@ -398,6 +446,7 @@ EOF
     file=$CAL/mosaic/session_run.json
     cat <<EOF
 TELEOPERATION   (click a pane to type in it; the loggers are in window 1: Ctrl+b then n switches windows)
+ The IMUs' start command repeats in window "imu" (Ctrl+b w lists the windows); the IMUs stream only while it runs.
  Before: model from today's calibration with VALIDATION PASS; Desk unlocked, FCI active; emergency stop in reach.
  1. MOSAIC window: File -> Open -> $file. Vibrator card: select on, Start capture (or on + Enter here).
  2. Session card: relaxed, Start capture, 5 s relaxed, Stop capture; then tense the same way (direction of each pair).
@@ -472,7 +521,7 @@ start_session() {
     echo
     echo "- fr3-hand-stiffness-perturbation: $(git -C "$CAL" log -1 --format='%h %s' 2>/dev/null)"
     echo "- tele-impedance: $(git -C "$TI" log -1 --format='%h %s' 2>/dev/null)"
-    echo "- robot $ROBOT_IP, board $BOARD_IP (Wi-Fi, packets to $PC_IP:$BOARD_DATA), MOSAIC $(mosaic_tfm)"
+    echo "- robot $ROBOT_IP, board $BOARD_IP (Wi-Fi, packets to $(lan_ip):$BOARD_DATA), IMUs on ${LAN_PREFIX}x (start command every 5 s), MOSAIC $(mosaic_tfm)"
     echo "- model before: $(python3 -c "import json,sys; m=json.load(open(sys.argv[1])); print(m.get('format'), (m.get('fit') or {}).get('date'))" "$DIR/model/before.json" 2>/dev/null || echo none)"
     $TEST && echo "- TEST RUN with stand-in programs"
     echo
@@ -524,6 +573,13 @@ start_session() {
       pane "$TS:loggers.2" teleop_logger "cd '$TI' && sudo python3 teleop_logger.py --label '$LOGGER' --project ."
     fi
   fi
+  # the IMUs' start command, repeated (created last, so the loggers keep window 1)
+  tmux new-window -d -t "$TS" -n imu "bash --noprofile --norc"
+  tmux set -w -t "$TS:imu" pane-border-status top
+  tmux set -w -t "$TS:imu" pane-border-format ' #{@name} '
+  local imu="LAN_PREFIX='$LAN_PREFIX' bash '$HERE/session.sh' imu-keepalive"
+  $TEST && imu=$(fake imu_keepalive C-c)
+  pane "$TS:imu.0" imu "$imu"
   tmux select-pane -t "$TS:main.0"
 }
 
@@ -560,6 +616,7 @@ case $KIND in
       fi
       check_mosaic
       check_robot
+      [ "$KIND" = calibration ] && check_loadcell
       check_board
       check_leftovers
       if [ "$KIND" = calibration ]; then check_ports "$BOARD_DATA" 11003 11042 50900 50910; else check_ports "$BOARD_DATA" 11003 11042 4500 11061 11062; fi
@@ -587,6 +644,9 @@ case $KIND in
   control)
     read -r kind dir <"$CURRENT"
     control "$kind" "$dir"
+    ;;
+  imu-keepalive)
+    imu_keepalive
     ;;
   stop)
     kind="" dir=""

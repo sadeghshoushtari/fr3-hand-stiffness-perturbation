@@ -31,7 +31,11 @@ the full 3x3 matrix by 18-41 %.
 A second, independent estimate uses the FR3's own estimate of the external force (`O_F_ext_hat_K`, from its joint
 torque sensors): K = -dF/dx. On the FR3 this estimate is the wrench the robot applies to the hand (first lab run,
 2026-11-12), so the analysis uses its negative. A trial recorded with nobody holding the handle (`empty`) is subtracted per direction to
-remove errors of the robot's dynamics model. No force/torque sensor is needed.
+remove errors of the robot's dynamics model.
+
+Since 2026-12-15 the MOSAIC calibration takes dF and dM from the six-axis load cell between flange and handle (K6D80 +
+GSV-8DS, `force:loadcell` in `mosaic/session_calibration.json`); the robot spring's force is kept per step to check the
+load cell's mounting after each trial.
 
 Step timing (relative to the robot's home pose), about 43 s per trial:
 
@@ -75,9 +79,11 @@ three levels: relaxed, medium and max.
 - A handle on the FR3 flange that the operator holds in the teleoperation posture.
 - Wearable sensor: ESP32 board with vibration exciters and four vibration sensors, one pair on the biceps and one on
   the inner forearm (since 2026-12-01; before, the second pair was on the triceps). Since 2026-12-01 it runs the sweep
-  firmware: Wi-Fi only, 800-byte UDP packets (100 samples x 4 channels, uint16 mV) to 192.168.137.1 port 4210, read
-  by MOSAIC (`UDPClient` + `CrossCorrelation`); vibrator on/off by the UDP words `on`/`off`/`start`/`stop` on port
-  50601 (reply `ok on` / `ok off`), no time limit. The older lock-in firmware, below, is no longer used. It sent,
+  firmware: Wi-Fi only, 800-byte UDP packets (100 samples x 4 channels, uint16 mV) on port 4210 to the computer that
+  sent its last command (router build: board 192.168.0.50 on the lab router TP-Link_A998; the laptop build stays on
+  the hotspot, board 192.168.137.50), read by MOSAIC (`UDPClient` + `CrossCorrelation`); vibrator on/off by the UDP
+  words `on`/`off`/`start`/`stop` on port 50601 (reply `ok on` / `ok off`), no time limit. The older lock-in
+  firmware, below, is no longer used. It sent,
   about 5 times per second, 12 values: version, sequence number, quality flags, drive level,
   the four channel amplitudes, and the cosine and sine of the phase difference within each sensor pair. Over USB
   (CP2102, 115200 baud) each update is one text line `F,<12 values>`; the same values also go out over Wi-Fi as a

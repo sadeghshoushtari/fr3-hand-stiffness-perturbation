@@ -22,7 +22,7 @@ foreach (var name in args.Skip(1))
     for (int i = 0; i < features.Length; i++)
     {
         var got = model.Step(features[i]);
-        for (int k = 0; k < got.Length; k++)
+        for (int k = 0; k < expected[i].Length; k++)  // the Python reference has the first 12 outputs
         {
             double e = expected[i][k];
             double err = k < 7 || k >= 10 ? Math.Abs(got[k] - e) / Math.Max(Math.Abs(e), 1.0) : Math.Abs(got[k] - e);

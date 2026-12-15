@@ -29,7 +29,7 @@
   "VibratorSwitch": {
     "Type": "VibratorSwitch",
     "Inputs": ["Vibrator"],
-    "Params": ["192.168.137.50", "50601"],
+    "Params": ["192.168.0.50", "50601"],
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
   },
   "IMU3Reading": {

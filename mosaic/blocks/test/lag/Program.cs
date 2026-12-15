@@ -118,7 +118,9 @@ foreach (var (label, lags) in new[]
     Check("beyond relaxed, no wrap", past[8] == 0.0 && past[9] == 1.0, $"lag {beyond}: sigma {past[8]:F3}, valid {past[9]}");
     Check("no delay -> held", held[9] == 0.0 && held[8] == past[8], $"valid {held[9]}, sigma kept {held[8]:F3}");
     Check("same scale both pairs (single)", Math.Abs(ix.Scale[0] - ix.Scale[1]) < 1e-9, $"{ix.Scale[0]:F2} and {ix.Scale[1]:F2} deg");
-    Check("commands relaxed -> max span", Math.Abs(rel[10] - 300) < 15 && Math.Abs(max[10] - 700) < 35 && rel[10] < mid[10] && mid[10] < max[10] && rel[11] < max[11],
+    var range = StiffnessProjectionModel.SlaveTranslationRange;
+    double span = range[1] - range[0];
+    Check("commands relaxed -> max span", Math.Abs(rel[10] - range[0]) < 0.0375 * span && Math.Abs(max[10] - range[1]) < 0.0875 * span && rel[10] < mid[10] && mid[10] < max[10] && rel[11] < max[11],
         $"translation {rel[10]:F0} / {mid[10]:F0} / {max[10]:F0} N/m, rotation {rel[11]:F1} / {mid[11]:F1} / {max[11]:F1} Nm/rad");
     foreach (var line in log.Where(l => l.StartsWith("fit: index") || l.StartsWith("fit: triceps") || l.Contains("relaxed") && l.StartsWith("fit:")).Take(3))
         Console.WriteLine("      " + line);

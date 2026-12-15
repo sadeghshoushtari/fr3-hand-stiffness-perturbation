@@ -94,7 +94,7 @@ VOLUME_FLOOR = 1e-3  # volume: eigenvalues below this share of the largest are r
 # 10 Nm/rad during the whole trial, translation at kRobotTranslationalStiffness = 1000 N/m
 ROBOT_TRANSLATION_HOLD = 1000.0
 ROBOT_ROTATION_HOLD = 10.0
-SLAVE_RANGE = {"translation": (300.0, 700.0), "rotation": (20.0, 40.0)}  # N/m, Nm/rad (mosaic_export)
+SLAVE_RANGE = {"translation": (500.0, 1000.0), "rotation": (20.0, 40.0)}  # N/m, Nm/rad (mosaic_export; 300-700 until 2026-12-09)
 CHANNEL = {"translation": 0, "rotation": 1}
 
 
