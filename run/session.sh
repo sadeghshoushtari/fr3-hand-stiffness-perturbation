@@ -147,24 +147,19 @@ check_mosaic() {
     if [ ! -e "$t" ]; then missing+=("$(basename "$f")"); elif ! cmp -s "$f" "$t"; then changed+=("$(basename "$f")"); fi
   done
   local factory=$MOSAIC/MOSAIC/Components/Factory/BlockFactory.cs
-  if grep -q '"perturbationcalibration"' "$factory" 2>/dev/null && grep -q '"stiffnessprojection"' "$factory" \
-    && grep -q '"gsv8serial"' "$factory" && grep -q '"vibratorswitch"' "$factory"; then
-    ok "MOSAIC: our four blocks registered in BlockFactory.cs"
-  else
-    bad "MOSAIC: blocks not registered in BlockFactory.cs (mosaic/blocks/README.md, step 2)"
-  fi
-  # the projection chain blocks (2026-12-15): registered next to "vibratorswitch" in this PC's MOSAIC (local edit)
-  local chain=(WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture) b todo=() forced=false
-  for b in "${chain[@]}"; do grep -q "\"${b,,}\"" "$factory" 2>/dev/null || todo+=("$b"); done
+  # our blocks, registered in this PC's MOSAIC (local edit, never pushed): added after MOSAIC's CrossCorrelation entry
+  local ours=(PerturbationCalibration StiffnessProjection Gsv8Serial VibratorSwitch
+    WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture) b todo=() forced=false
+  for b in "${ours[@]}"; do grep -q "$b\.ConfigureInput(" "$factory" 2>/dev/null || todo+=("$b"); done
   if [ ${#todo[@]} -eq 0 ]; then
-    ok "MOSAIC: projection chain blocks registered"
+    ok "MOSAIC: our ${#ours[@]} blocks registered in BlockFactory.cs"
   elif $DRY; then
     echo "        (dry run: would register in BlockFactory.cs: ${todo[*]})"
   elif python3 "$CAL/run/register_blocks.py" "$factory" "${todo[@]}"; then
     ok "MOSAIC: registered in BlockFactory.cs: ${todo[*]}"
     forced=true  # rebuild below
   else
-    bad "MOSAIC: could not register ${todo[*]} in BlockFactory.cs (mosaic/blocks/README.md, projection chain)"
+    bad "MOSAIC: could not register ${todo[*]} in BlockFactory.cs (mosaic/blocks/README.md, step 2)"
   fi
   local dll src tfm
   tfm=$(mosaic_tfm)
