@@ -28,7 +28,8 @@ namespace MOSAIC.Models.Elastography;
 ///   force:robot | force:wrench[;sign] | force:loadcell[;sign]   restoring force (default robot; sign default +1 for
 ///       wrench, the FR3 convention, and -1 for loadcell)
 ///   loadcell_frame:&lt;roll&gt;;&lt;pitch&gt;;&lt;yaw&gt; (deg; load cell axes -> flange axes, R = Rz(yaw) Ry(pitch) Rx(roll);
-///       default 0;0;0), loadcell_origin:x;y;z (the load cell's measuring origin in the flange frame, m; default 0;0;0)
+///       default 0;0;0; a mounting that the robot's pushes contradict is corrected in the run, see the core),
+///       loadcell_origin:x;y;z (the load cell's measuring origin in the flange frame, m; default 0;0;0)
 ///   posture:fixed;&lt;upper arm deg&gt;;&lt;elbow deg&gt; | posture:imu;&lt;upper arm deg&gt;;&lt;elbow deg&gt;
 ///       (imu: trial posture from the IMU input, the angles are the session posture written to the model file)
 ///   axes:xyz (Cartesian axes fitted), arm:0.30;0.27;0.07 (upper arm, forearm, hand in m), index:phase|speed2,
@@ -59,7 +60,7 @@ public sealed class PerturbationCalibration : BaseBlock
     private readonly PerturbationCalibrationCore _core;
     private readonly List<object> _params;
     private readonly Dictionary<string, string> _roles;
-    private int _publishedTrials;
+    private int _publishedTrials, _publishedRevision;
     private StiffnessProjectionModel? _fitPublished;
 
     public PerturbationCalibration(string name, double desiredRate, List<object> parameters, string? logDir)
@@ -204,6 +205,12 @@ public sealed class PerturbationCalibration : BaseBlock
 
     private void PublishResults()
     {
+        if (_core.Revision != _publishedRevision)
+        {
+            // load cell mounting set in the run: every trial was identified again, publish them all again
+            _publishedRevision = _core.Revision;
+            _publishedTrials = 0;
+        }
         while (_publishedTrials < _core.Trials.Count)
         {
             var tr = _core.Trials[_publishedTrials++];

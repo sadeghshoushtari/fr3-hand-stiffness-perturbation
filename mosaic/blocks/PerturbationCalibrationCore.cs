@@ -37,10 +37,12 @@ namespace MOSAIC.Models.Elastography;
 /// about the flange dM = K_r,rot (dtheta_d - dtheta) (robot as rotational spring; robot and wrench modes) or, load
 /// cell, dM = sign R_ee d(R_s M_lc + p x R_s F_lc) with p the sensor's measuring origin in the flange frame
 /// (Options.LoadCellOriginM, loadcell_origin); they give the trial's rotational stiffness K_rot (Nm/rad) the same way.
-/// Load cell check (force:loadcell, every trial with the hand): the robot spring's push forces (flange frame) against
-/// the load cell's (sensor frame): the best rotation between them (with its sign) vs the configured mounting, and the
-/// force and moment ratios robot spring / load cell; a mounting more than <see cref="LoadCellMaxAngleDeg"/> off, or
-/// of the other sign, makes the verdict REDO with the loadcell_frame and sign measured in that trial.
+/// Load cell mounting (force:loadcell): after every trial with the hand, the robot spring's push forces (flange frame)
+/// of ALL hand trials so far are matched with the load cell's own (sensor frame): the best rotation between them, with
+/// its sign. When it is more than <see cref="LoadCellMaxAngleDeg"/> from the configured mounting, or of the other sign,
+/// and an effort trial is among them, it is taken over in the run and every trial is identified again from the raw load
+/// cell readings kept per cycle (no restart, no offline step); the session file records it. Each trial also logs its
+/// own estimate and the force and moment ratios robot spring / load cell.
 /// A trial with three or more cycles spanning 3-D gives K = dF dx^T (dx dx^T)^-1 (symmetrised); its phases are the
 /// circular means of all feature vectors during the trial; its posture is fixed or the mean IMU posture.
 /// Fit: K_empty (mean of empty trials) is subtracted; relaxed reference = circular mean of the relaxed trials;
@@ -120,9 +122,11 @@ public sealed class PerturbationCalibrationCore
     /// <summary>One push or turn. Hold: the robot stiffness that held the other degrees of freedom during the capture
     /// (translation: rotational K_r, Nm/rad; rotation: translational K_r, N/m), NaN if the state has none. Load cell
     /// mode only: Robot = the robot spring's dF (push, flange frame) or dM (turn, base frame), Sensor = the load cell's
-    /// own dF (push, sensor frame), for the load cell check.</summary>
+    /// own dF (push, sensor frame), for the load cell check; Raw: the load cell's own force and moment as
+    /// sum_k R_ee[a,i] F[j] / N (27 values, then 27 for the moment), capture minus rest, so that dF and dM can be
+    /// computed again for another mounting (<see cref="Rewrench"/>).</summary>
     public sealed record Cycle(double[] Dx, double[] DxDesired, double[] Df, bool Rotation = false,
-        double Hold = double.NaN, double[]? Robot = null, double[]? Sensor = null);
+        double Hold = double.NaN, double[]? Robot = null, double[]? Sensor = null, double[]? Raw = null);
 
     /// <summary>A trial; PhaseSpread: circular standard deviation of each pair's phase over the trial (deg), Packets:
     /// feature vectors received during the trial (with or without a phase); LoadCellMismatch: what to set when the
@@ -138,6 +142,8 @@ public sealed class PerturbationCalibrationCore
         // load cell mode: moment about the flange (base frame), the sensor's own force, the robot spring's force in
         // the flange frame
         public readonly double[] M = new double[3], S = new double[3], RobotFlange = new double[3];
+        // load cell mode: R_ee[a,i] * the load cell's own force [j] and moment [j], summed (index a*9 + i*3 + j)
+        public readonly double[] TF = new double[27], TM = new double[27];
         public double KRot;
         public int N, NRot;
         public bool Rotation;
@@ -150,6 +156,8 @@ public sealed class PerturbationCalibrationCore
             Array.Clear(M);
             Array.Clear(S);
             Array.Clear(RobotFlange);
+            Array.Clear(TF);
+            Array.Clear(TM);
             Array.Clear(Q);
             Array.Clear(Rd);
             KRot = 0;
@@ -199,6 +207,12 @@ public sealed class PerturbationCalibrationCore
     public List<Trial> Trials { get; } = new();
     public Action<string> Log { get; set; } = _ => { };
     public StiffnessProjectionModel? FittedModel { get; private set; }
+    /// <summary>Counts the times the trials were identified again (load cell mounting set in the run): the block
+    /// publishes all trials again when it changes.</summary>
+    public int Revision { get; private set; }
+    /// <summary>The load cell mounting set in the run, as session_calibration.json takes it; null if the configured one
+    /// was kept.</summary>
+    public string? MountingAdopted { get; private set; }
     public string StimulusState => _stimState;
     public bool TrialOpen => _trialCode is not null;
 
@@ -331,6 +345,17 @@ public sealed class PerturbationCalibrationCore
                 w.S[k] += f[6 + k];
                 w.RobotFlange[k] += f[9 + k];
             }
+        }
+        if (f.Length == 12 && _lastLoadCell is not null)
+        {
+            var ree = ArmModel.QuaternionToMatrix(new[] { s[10], s[11], s[12], s[13] });
+            for (int a = 0; a < 3; a++)
+                for (int i = 0; i < 3; i++)
+                    for (int j = 0; j < 3; j++)
+                    {
+                        w.TF[a * 9 + i * 3 + j] += ree[a, i] * _lastLoadCell[j];
+                        w.TM[a * 9 + i * 3 + j] += ree[a, i] * _lastLoadCell[3 + j];
+                    }
         }
         w.N++;
         if (w == _capture)
@@ -505,7 +530,7 @@ public sealed class PerturbationCalibrationCore
             var dmRobot = thd.Zip(th, (d, x) => krot * (d - x)).ToArray();
             var dm = lc ? Diff(_capture, _capture.M, _rest, _rest.M) : dmRobot;
             _cycles.Add(new Cycle(th, thd, dm, Rotation: true, Hold: _captureKr / _capture.N,
-                Robot: lc ? dmRobot : null));
+                Robot: lc ? dmRobot : null, Raw: lc ? RawDiff() : null));
             Log($"  cycle {_cycles.Count} (rotation): dtheta_d [{Fmt(thd, 180 / Math.PI)}] deg, "
                 + $"dtheta [{Fmt(th, 180 / Math.PI)}] deg, dM [{Fmt(dm, 1)}] Nm"
                 + (lc ? $" (robot spring [{Fmt(dmRobot, 1)}])" : ""));
@@ -524,21 +549,50 @@ public sealed class PerturbationCalibrationCore
             df = Diff(_capture, _capture.F, _rest, _rest.F);
         _cycles.Add(new Cycle(dx, dxd, df, Hold: _capture.NRot > 0 ? _capture.KRot / _capture.NRot : double.NaN,
             Robot: lc ? Diff(_capture, _capture.RobotFlange, _rest, _rest.RobotFlange) : null,
-            Sensor: lc ? Diff(_capture, _capture.S, _rest, _rest.S) : null));
+            Sensor: lc ? Diff(_capture, _capture.S, _rest, _rest.S) : null, Raw: lc ? RawDiff() : null));
         Log($"  cycle {_cycles.Count}: dx_d [{Fmt(dxd, 1000)}] mm, dx [{Fmt(dx, 1000)}] mm, dF [{Fmt(df, 1)}] N"
             + (lc ? $" (robot spring [{Fmt(dfRobot, 1)}])" : ""));
     }
 
-    /// <summary>Load cell check of one trial with the hand (see the class remarks): logs how far the configured
-    /// mounting is from the one the robot spring shows, and the force and moment ratios; returns what to set when it is
-    /// more than <see cref="LoadCellMaxAngleDeg"/> off or of the other sign, else null.</summary>
-    private string? LoadCellCheck(int trial, List<Cycle> pushes, List<Cycle> turns)
+    /// <summary>Mean of the raw load cell tensors, capture minus rest (<see cref="Cycle.Raw"/>).</summary>
+    private double[] RawDiff() => Diff(_capture, _capture.TF, _rest, _rest.TF)
+        .Concat(Diff(_capture, _capture.TM, _rest, _rest.TM)).ToArray();
+
+    /// <summary>dF (push) or dM about the flange (turn), base frame, of a cycle for the mounting in use, from its raw
+    /// load cell tensors; the logged value when the cycle has none.</summary>
+    private double[] Rewrench(Cycle c)
     {
-        var c = pushes.Where(p => p.Robot is not null && p.Sensor is not null).ToList();
+        if (c.Raw is null)
+            return c.Df;
+        var r = _o.LoadCellRotation;
+        double sign = _o.ForceSign ?? -1.0;
+        var p = _o.LoadCellOriginM;
+        // moment about the flange: R_s M + p x (R_s F) = R_s M + [p]x R_s F
+        var px = new[,] { { 0, -p[2], p[1] }, { p[2], 0, -p[0] }, { -p[1], p[0], 0 } };
+        var pr = new double[3, 3];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                for (int k = 0; k < 3; k++)
+                    pr[i, j] += px[i, k] * r[k, j];
+        var o = new double[3];
+        for (int a = 0; a < 3; a++)
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    o[a] += c.Rotation
+                        ? r[i, j] * c.Raw[27 + a * 9 + i * 3 + j] + pr[i, j] * c.Raw[a * 9 + i * 3 + j]
+                        : r[i, j] * c.Raw[a * 9 + i * 3 + j];
+        return o.Select(v => sign * v).ToArray();
+    }
+
+    /// <summary>Load cell mounting that maps the load cell's own push forces onto the robot spring's (flange frame):
+    /// Q = argmin sum |robot - Q sensor|^2 over orthogonal Q = sign R_s (orthogonal polar factor of
+    /// B = sum robot sensor^T; the Newton iteration Q &lt;- (Q + Q^-T) / 2 keeps det's sign). Null when the pushes do
+    /// not span 3-D.</summary>
+    public static (double Sign, double[,] Rotation)? MountingFromPushes(IReadOnlyList<Cycle> pushes)
+    {
+        var c = pushes.Where(p => !p.Rotation && p.Robot is not null && p.Sensor is not null).ToList();
         if (c.Count < 3)
             return null;
-        // Q = argmin sum |robot - Q sensor|^2 over orthogonal Q (= sign R_s): orthogonal polar factor of
-        // B = sum robot sensor^T (Newton iteration Q <- (Q + Q^-T) / 2 keeps det's sign)
         var q = new double[3, 3];
         foreach (var p in c)
             for (int i = 0; i < 3; i++)
@@ -548,24 +602,51 @@ public sealed class PerturbationCalibrationCore
         {
             var inv = StiffnessProjectionModel.Inverse3(q);
             if (inv is null)
-            {
-                Log($"load cell check, trial {trial}: the pushes do not span 3-D, no check");
                 return null;
-            }
             for (int i = 0; i < 3; i++)
                 for (int k = 0; k < 3; k++)
                     q[i, k] = 0.5 * (q[i, k] + inv[k, i]);
         }
-        double sign = StiffnessProjectionModel.Det3(q) < 0 ? -1.0 : 1.0, sign0 = _o.ForceSign ?? -1.0;
-        var r0 = _o.LoadCellRotation;
-        // angle between the measured and the configured mounting (same sign: rotation q^T (sign0 R_s))
+        double sign = StiffnessProjectionModel.Det3(q) < 0 ? -1.0 : 1.0;
+        var rs = new double[3, 3];
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++)
+                rs[i, k] = sign * q[i, k];
+        return (sign, rs);
+    }
+
+    /// <summary>Angle (deg) between two mountings of the same sign.</summary>
+    private static double MountingAngle(double[,] a, double[,] b)
+    {
         double tr = 0;
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 3; k++)
-                tr += sign * q[k, i] * r0[k, i];
-        double angle = Math.Acos(Math.Clamp((tr - 1) / 2, -1, 1)) * 180 / Math.PI;
-        double num = 0, den = 0;  // robot spring / load cell along the configured mounting
-        foreach (var p in c)
+                tr += a[k, i] * b[k, i];
+        return Math.Acos(Math.Clamp((tr - 1) / 2, -1, 1)) * 180 / Math.PI;
+    }
+
+    private static string MountingText(double sign, double[,] r)
+    {
+        var (roll, pitch, yaw) = Rpy(r);
+        double R(double v) => Math.Round(v) + 0.0;  // no "-0"
+        return $"force:loadcell;{sign:+0;-0} loadcell_frame:{R(roll)};{R(pitch)};{R(yaw)}";
+    }
+
+    /// <summary>Load cell check of one trial with the hand (see the class remarks), log only: how far this trial's
+    /// pushes put the mounting from the one in use, and the force and moment ratios robot spring / load cell. One
+    /// trial (above all a relaxed one, with small forces) can be far off; the mounting is set from all trials together
+    /// (<see cref="MountingCheck"/>).</summary>
+    private void LoadCellCheck(int trial, List<Cycle> pushes, List<Cycle> turns)
+    {
+        if (MountingFromPushes(pushes) is not { } m)
+        {
+            Log($"load cell check, trial {trial}: fewer than 3 pushes or not 3-D, no check");
+            return;
+        }
+        double sign0 = _o.ForceSign ?? -1.0;
+        var r0 = _o.LoadCellRotation;
+        double num = 0, den = 0;  // robot spring / load cell along the mounting in use
+        foreach (var p in pushes.Where(p => p.Robot is not null && p.Sensor is not null))
         {
             var w = Mul(r0, p.Sensor!);
             for (int i = 0; i < 3; i++)
@@ -574,8 +655,9 @@ public sealed class PerturbationCalibrationCore
                 den += w[i] * w[i];
             }
         }
-        string text = $"load cell check, trial {trial}: mounting {angle:F0} deg from the robot spring's push directions"
-                      + (sign != sign0 ? ", OTHER SIGN" : "") + $"; push force robot spring / load cell {num / den:F2}";
+        string text = $"load cell check, trial {trial}: this trial's pushes put the mounting "
+                      + (m.Sign != sign0 ? "at the OTHER SIGN" : $"{MountingAngle(m.Rotation, r0):F0} deg")
+                      + $" from the one in use; push force robot spring / load cell {num / den:F2}";
         var t = turns.Where(p => p.Robot is not null).ToList();
         if (t.Count > 0)
         {
@@ -583,18 +665,60 @@ public sealed class PerturbationCalibrationCore
             text += dm > 1e-12 ? $"; turn moment robot spring / load cell {nm / dm:F2}" : "";
         }
         Log(text);
-        if (sign == sign0 && angle <= LoadCellMaxAngleDeg)
+    }
+
+    /// <summary>Load cell mounting from the pushes of all trials with the hand so far. When it differs from the one in
+    /// use (other sign, or more than <see cref="LoadCellMaxAngleDeg"/>) and an effort trial (code 0.5 or more, large
+    /// forces) is among them, it is taken over and every trial is identified again from its raw load cell readings:
+    /// no restart and no offline step. Before an effort trial a difference is only reported. Returns what to do when
+    /// the difference stays (no effort trial yet), else null.</summary>
+    private string? MountingCheck()
+    {
+        var hand = Trials.Where(t => t.Code > -0.5).ToList();
+        var pushes = hand.SelectMany(t => t.Cycles.Where(c => !c.Rotation)).ToList();
+        if (pushes.Count < 6 || MountingFromPushes(pushes) is not { } m)
             return null;
-        var rs = new double[3, 3];
-        for (int i = 0; i < 3; i++)
-            for (int k = 0; k < 3; k++)
-                rs[i, k] = sign * q[i, k];
-        var (roll, pitch, yaw) = Rpy(rs);
-        double R(double v) => Math.Round(v) + 0.0;  // no "-0"
-        string action = $"the load cell mounting in session_calibration.json is wrong: set force:loadcell;{sign:+0;-0} and "
-                        + $"loadcell_frame:{R(roll)};{R(pitch)};{R(yaw)} (measured in trial {trial})";
-        Log("load cell check: " + action + "; stop here, change session_calibration.json, reopen it and start again");
-        return action;
+        double sign0 = _o.ForceSign ?? -1.0;
+        double angle = m.Sign == sign0 ? MountingAngle(m.Rotation, _o.LoadCellRotation) : 180.0;
+        string from = $"trials {string.Join(",", hand.Select(t => t.Number))}, {pushes.Count(c => c.Sensor is not null)} pushes";
+        // a mounting set in this run (from fewer pushes) follows the growing data more closely
+        double limit = MountingAdopted is null ? LoadCellMaxAngleDeg : LoadCellRefineAngleDeg;
+        if (angle <= limit)
+        {
+            Log($"load cell mounting from {from}: {MountingText(m.Sign, m.Rotation)}, "
+                + $"{angle:F0} deg from the one in use: OK");
+            return null;
+        }
+        if (!hand.Any(t => t.Code >= 0.5 - 1e-9))
+        {
+            Log($"load cell mounting from {from}: {MountingText(m.Sign, m.Rotation)}, "
+                + (m.Sign != sign0 ? "other sign" : $"{angle:F0} deg") + " from the one in use: it is set after the "
+                + "first effort trial (relaxed pushes are too small to set it alone)");
+            return "the load cell mounting differs from the robot spring's and no effort trial came to set it: do a "
+                   + "medium or max trial";
+        }
+        _o.ForceSign = m.Sign;
+        _o.LoadCellRotation = m.Rotation;
+        MountingAdopted = $"{MountingText(m.Sign, m.Rotation)} (from {from})";
+        for (int n = 0; n < Trials.Count; n++)
+        {
+            var t = Trials[n];
+            var cycles = t.Cycles.Select(c => c with { Df = Rewrench(c) }).ToList();
+            Trials[n] = t with
+            {
+                Cycles = cycles, K = IdentifyCycles(cycles.Where(c => !c.Rotation).ToList()),
+                KRot = IdentifyCycles(cycles.Where(c => c.Rotation).ToList()), LoadCellMismatch = null,
+            };
+        }
+        Revision++;
+        Log($"load cell mounting set in the run: {MountingAdopted}, "
+            + (m.Sign != sign0 ? "other sign than" : $"{angle:F0} deg from") + $" the one before; all {Trials.Count} "
+            + "trials identified again. Next session: put it in session_calibration.json");
+        foreach (var t in Trials)
+            Log($"  trial {t.Number} ({Label(t.Code)}): "
+                + (t.K is null ? "NO stiffness" : $"K diag {t.K[0, 0]:F0} {t.K[1, 1]:F0} {t.K[2, 2]:F0} N/m")
+                + (t.KRot is null ? "" : $", K_rot diag {t.KRot[0, 0]:F1} {t.KRot[1, 1]:F1} {t.KRot[2, 2]:F1} Nm/rad"));
+        return null;
     }
 
     /// <summary>R = Rz(yaw) Ry(pitch) Rx(roll) -> (roll, pitch, yaw) in deg (loadcell_frame).</summary>
@@ -616,6 +740,7 @@ public sealed class PerturbationCalibrationCore
     }
 
     public const double LoadCellMaxAngleDeg = 15.0;
+    public const double LoadCellRefineAngleDeg = 3.0;
     public const int LoadCellStaleSamples = 20;  // robot samples at 100 Hz
 
     /// <summary>Rotation vector (base frame) of q * q_ref^-1 from summed quaternions (w, x, y, z).</summary>
@@ -664,11 +789,22 @@ public sealed class PerturbationCalibrationCore
                 Log("  no IMU data in this trial: session posture used");
             posture = ArmModel.SessionPosture(_o.UpperArmDeg, _o.ElbowDeg);
         }
-        string? mismatch = _o.ForceMode == "loadcell" && code > -0.5
-            ? LoadCellCheck(Trials.Count + 1, cycles, rotCycles) : null;
+        if (_o.ForceMode == "loadcell" && code > -0.5)
+            LoadCellCheck(Trials.Count + 1, cycles, rotCycles);
         var trial = new Trial(Trials.Count + 1, code, k, allCycles, _phases.Mean(), _phases.Counts, posture, q, kRot,
-            _phases.Spread(), _phases.Total, mismatch);
+            _phases.Spread(), _phases.Total);
         Trials.Add(trial);
+        if (_o.ForceMode == "loadcell" && code > -0.5)
+        {
+            // the mounting from all hand trials so far: a difference that stays is marked on this trial; once it
+            // agrees (or was set in the run), an earlier trial's mark is cleared
+            var mismatch = MountingCheck();
+            for (int n = 0; n < Trials.Count; n++)
+                Trials[n] = Trials[n] with { LoadCellMismatch = n == Trials.Count - 1 ? mismatch : null };
+        }
+        trial = Trials[^1];  // identified again if the mounting was set in the run
+        k = trial.K;
+        kRot = trial.KRot;
         Log($"trial {trial.Number} ({Label(code)}) done: {cycles.Count} cycles, "
             + (k is null ? $"NO stiffness (needs {_o.MinCycles}+ cycles in 3 directions)"
                 : $"K diag {k[0, 0]:F0} {k[1, 1]:F0} {k[2, 2]:F0} N/m")
@@ -1209,7 +1345,7 @@ public sealed class PerturbationCalibrationCore
         }
         if (fitTrials.LastOrDefault(t => t.LoadCellMismatch is not null) is { } wrong)
         {
-            lines.Add($"load cell: its push forces do not match the robot spring's in trial {wrong.Number}: REDO");
+            lines.Add($"load cell: its mounting differs from the robot spring's pushes (trial {wrong.Number}): REDO");
             actions.Add(wrong.LoadCellMismatch!);
             worst = 2;
         }
@@ -1358,12 +1494,18 @@ public sealed class PerturbationCalibrationCore
                     ["dx"] = Arr(c.Dx), ["dx_d"] = Arr(c.DxDesired), ["dF"] = Arr(c.Df), ["rotation"] = c.Rotation,
                     ["hold"] = double.IsFinite(c.Hold) ? c.Hold : null,
                     ["robot"] = c.Robot is null ? null : Arr(c.Robot), ["sensor"] = c.Sensor is null ? null : Arr(c.Sensor),
+                    ["raw"] = c.Raw is null ? null : Arr(c.Raw),
                 }).ToArray()),
                 ["loadcell_mismatch"] = t.LoadCellMismatch,
             }).ToArray());
             var root = new JsonObject
             {
                 ["trials"] = trials, ["model"] = model?.ToJson(),
+                ["loadcell_mounting"] = _o.ForceMode != "loadcell" ? null : new JsonObject
+                {
+                    ["in_use"] = MountingText(_o.ForceSign ?? -1.0, _o.LoadCellRotation),
+                    ["set_in_run"] = MountingAdopted,
+                },
                 ["check"] = _check is null ? null : new JsonObject
                 {
                     ["verdict"] = _check.Verdict,

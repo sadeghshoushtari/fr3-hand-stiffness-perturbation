@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Replays a calibration session's logged robot and load cell streams (Robot_udp.csv, LoadCell.csv) through
+       PerturbationCalibrationCore with a chosen load cell mounting, without MOSAIC. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../ArmModel.cs" />
+    <Compile Include="../../StiffnessProjectionModel.cs" />
+    <Compile Include="../../StiffnessFit.cs" />
+    <Compile Include="../../HandModel.cs" />
+    <Compile Include="../../PerturbationCalibrationCore.cs" />
+  </ItemGroup>
+</Project>
