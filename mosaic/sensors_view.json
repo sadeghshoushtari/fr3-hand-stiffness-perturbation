@@ -1,0 +1,9 @@
+{
+  "Board": {"Type": "UDPClient", "Params": [4210, "uint16"], "DesiredRate": 50},
+  "BicepsDelay": {"Type": "CrossCorrelation", "Inputs": ["Board"], "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:1:0"], "DesiredRate": 50},
+  "ForearmDelay": {"Type": "CrossCorrelation", "Inputs": ["Board"], "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:3:2"], "DesiredRate": 50},
+  "Sensors": {"Type": "Joiner", "Inputs": ["BicepsDelay", "ForearmDelay"], "Params": ["timerBlockName:BicepsDelay"]},
+  "Delays": {"Type": "Projector", "Inputs": ["Sensors"], "Params": ["0;3"]},
+  "Vibrator": {"Type": "Trigger", "Params": ["on:1", "off:0"]},
+  "VibratorSwitch": {"Type": "VibratorSwitch", "Inputs": ["Vibrator"], "Params": ["192.168.0.50", "50601"]}
+}
