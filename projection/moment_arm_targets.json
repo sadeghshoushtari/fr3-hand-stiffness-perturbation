@@ -1,0 +1,39 @@
+{
+ "elbow_deg": 85,
+ "note": "Ettema, Styles & Kippers 1998, Hum Mov Sci 17:201-220, doi 10.1016/S0167-9457(97)00030-4, Table 2: mean of 3 specimens at included elbow angle 95 deg (about 85 deg flexion), forearm mid-prone. Sierotowicz & Castellini 2023 and 2022 give no moment arm values for these muscles.",
+ "muscles": {
+  "FCR": {
+   "elbow_flexion_cm": 0.66,
+   "source": "Ettema 1998 Table 2: 7.8 / 5.4 / 6.6 mm",
+   "point": "origin"
+  },
+  "FCU": {
+   "elbow_flexion_cm": 0.433,
+   "source": "Ettema 1998 Table 2: 5.4 / 3.7 / 3.9 mm",
+   "point": "origin"
+  },
+  "BIClong": {
+   "supination_cm": 0.91,
+   "source": "Ettema 1998 Table 2: 7.9 / 12.1 / 7.3 mm",
+   "point": "insertion"
+  },
+  "BICshort": {
+   "supination_cm": 0.847,
+   "source": "Ettema 1998 Table 2: 8.0 / 10.3 / 7.1 mm",
+   "point": "insertion"
+  }
+ },
+ "scaled": {
+  "factor_from": [
+   "FCR",
+   "FCU"
+  ],
+  "muscles": [
+   "PL",
+   "FDSL",
+   "FDSR"
+  ],
+  "reason": "same common flexor origin at the medial epicondyle; no measured elbow moment arm found (An et al. 1981 not available)",
+  "point": "origin"
+ }
+}

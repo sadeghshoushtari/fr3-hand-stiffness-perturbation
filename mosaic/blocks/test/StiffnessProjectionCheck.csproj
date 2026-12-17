@@ -19,5 +19,6 @@
     <Compile Remove="vibrator/**" />
     <Compile Remove="twopair/**" />
     <Compile Remove="loadcell_replay/**" />
+    <Compile Remove="model_check/**" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the projection blocks as configured in session_calibration.json on artificial postures, lags and hand
+       stiffnesses and writes their outputs (model_check.json) for verify_model.py, without MOSAIC. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../projection/MosaicStub.cs" />
+    <Compile Include="../../ArmModel.cs" />
+    <Compile Include="../../BlockParams.cs" />
+    <Compile Include="../../BodyModel.cs" />
+    <Compile Include="../../WaveSpeed.cs" />
+    <Compile Include="../../MuscleStiffness.cs" />
+    <Compile Include="../../MuscleGeometry.cs" />
+    <Compile Include="../../JointStiffness.cs" />
+    <Compile Include="../../ArmJacobian.cs" />
+    <Compile Include="../../RobotToJoint.cs" />
+    <Compile Include="../../ArmPosture.cs" />
+  </ItemGroup>
+</Project>

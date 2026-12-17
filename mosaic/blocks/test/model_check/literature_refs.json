@@ -1,0 +1,89 @@
+{
+ "note": "Ranges from sources opened by the literature check of 2026-12-17 (research_notes/model_verification_refs_20261217.md). Elbow about 85-90 deg, forearm neutral / mid-prone.",
+ "moment_arms": [
+  {
+   "muscle": "BIClong",
+   "axis": "elbow_flexion",
+   "range_cm": [
+    3.5,
+    6.2
+   ],
+   "source": "Murray 2000 Table 2 peak 4.7 (0.4); Ettema 1998 Table 2 4.5-6.2"
+  },
+  {
+   "muscle": "BICshort",
+   "axis": "elbow_flexion",
+   "range_cm": [
+    3.5,
+    5.9
+   ],
+   "source": "Murray 2000; Ettema 1998 4.6-5.9"
+  },
+  {
+   "muscle": "FCR",
+   "axis": "elbow_flexion",
+   "range_cm": [
+    0.54,
+    0.78
+   ],
+   "source": "Ettema 1998 Table 2"
+  },
+  {
+   "muscle": "FCU",
+   "axis": "elbow_flexion",
+   "range_cm": [
+    0.37,
+    0.54
+   ],
+   "source": "Ettema 1998 Table 2"
+  },
+  {
+   "muscle": "BIClong",
+   "axis": "supination",
+   "range_cm": [
+    0.73,
+    1.3
+   ],
+   "source": "Ettema 1998 7.3-12.1 mm; Murray 1995 about 1.1-1.3 cm (biceps)"
+  },
+  {
+   "muscle": "BICshort",
+   "axis": "supination",
+   "range_cm": [
+    0.71,
+    1.3
+   ],
+   "source": "Ettema 1998 7.1-10.3 mm; Murray 1995 about 1.1-1.3 cm (biceps)"
+  }
+ ],
+ "elbow_angles": [
+  {
+   "muscle": "FCR",
+   "elbow_deg": 60,
+   "mean_mm": 0.8,
+   "values_mm": "4.0/-4.1/2.5",
+   "source": "Ettema 1998 Table 2, included angle 120"
+  },
+  {
+   "muscle": "FCR",
+   "elbow_deg": 110,
+   "mean_mm": 8.2,
+   "values_mm": "6.5/6.2/11.9",
+   "source": "Ettema 1998 Table 2, included angle 70"
+  },
+  {
+   "muscle": "FCU",
+   "elbow_deg": 60,
+   "mean_mm": 0.3,
+   "values_mm": "1.1/-1.6/1.4",
+   "source": "Ettema 1998 Table 2, included angle 120"
+  },
+  {
+   "muscle": "FCU",
+   "elbow_deg": 110,
+   "mean_mm": 6.3,
+   "values_mm": "5.6/6.0/7.3",
+   "source": "Ettema 1998 Table 2, included angle 70"
+  }
+ ]
+}
