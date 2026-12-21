@@ -63,6 +63,7 @@ IMUs -> ArmPosture -----------------> MuscleGeometry ---------------> JointStiff
 
 | File | Block | In | Out |
 |---|---|---|---|
+| `ImuJoin.cs` | `ImuJoin` | the two IMU quaternions; `timer:UpperArmQuat`, `timeout_s:0.25` | both quaternions joined (as MOSAIC's Joiner), nothing while one IMU has been silent longer than the timeout (no stale forearm with a new upper arm); a console line when an IMU goes quiet and comes back |
 | `ArmPosture.cs` | `ArmPosture` | the two IMU quaternions; body model file, `posture:90;90` until the IMUs run | posture in the BodyRig format, compass-free (gravity only, the 12-02 method), MoBL frames in the robot base frame (MuscleGeometry `torso:90;0;180`) |
 | `WaveSpeed.cs` | `WaveSpeed` | lags (samples) of the pairs, `features:0;3` | v = spacing * rate / abs(lag), m/s; lags below `lag_min` (3) keep the last speed |
 | `MuscleStiffness.cs` | `MuscleStiffness` | v per pair; body model file | k_i = scale * rho * v^2 * PCSA_i / l_opt_i, N/m |
@@ -96,6 +97,7 @@ Install: copy the nine files to `MOSAIC/MOSAIC/Models/Elastography/` and add to 
 "armjacobian" => (typeof(Models.Elastography.ArmJacobian), () => Models.Elastography.ArmJacobian.ConfigureInput(sp, m)),
 "robottojoint" => (typeof(Models.Elastography.RobotToJoint), () => Models.Elastography.RobotToJoint.ConfigureInput(sp, m)),
 "armposture" => (typeof(Models.Elastography.ArmPosture), () => Models.Elastography.ArmPosture.ConfigureInput(sp, m)),
+"imujoin" => (typeof(Models.Elastography.ImuJoin), () => Models.Elastography.ImuJoin.ConfigureInput(sp, m)),
 ```
 
 ## Install into MOSAIC (robot PC)

@@ -53,9 +53,9 @@
     "Params": ["0;1;2;3"]
   },
   "IMU": {
-    "Type": "Joiner",
+    "Type": "ImuJoin",
     "Inputs": ["UpperArmQuat", "ForearmQuat"],
-    "Params": ["timerBlockName:UpperArmQuat"],
+    "Params": ["timer:UpperArmQuat", "timeout_s:0.25"],
     "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
   },
   "Session": {

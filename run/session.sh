@@ -149,7 +149,7 @@ check_mosaic() {
   local factory=$MOSAIC/MOSAIC/Components/Factory/BlockFactory.cs
   # our blocks, registered in this PC's MOSAIC (local edit, never pushed): added after MOSAIC's CrossCorrelation entry
   local ours=(PerturbationCalibration StiffnessProjection Gsv8Serial VibratorSwitch
-    WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture) b todo=() forced=false
+    WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture ImuJoin) b todo=() forced=false
   for b in "${ours[@]}"; do grep -q "$b\.ConfigureInput(" "$factory" 2>/dev/null || todo+=("$b"); done
   if [ ${#todo[@]} -eq 0 ]; then
     ok "MOSAIC: our ${#ours[@]} blocks registered in BlockFactory.cs"
