@@ -22,15 +22,17 @@ namespace MOSAIC.Models.Elastography;
 /// its x axis along the bone towards the hand and its -y axis facing forward. An IMU that lies too flat to read
 /// (<see cref="ArmModel.CanRead"/>) keeps the last posture. Without IMU data the posture of "posture:upper arm;elbow"
 /// (deg, default 90;90) is published once per second, so a pipeline without IMUs still runs.
-/// Params[0]: body model file (link vectors "links").
+/// Params[0]: body model file (link vectors "links"). "hand:x;y;z" (m, forearm frame, optional): adds the hand as a third
+/// segment in line with the forearm, p = the middle of the handle, for a chain with a wrist.
 /// Output: [w, x, y, z, px, py, pz] for the upper arm and the forearm (p = distal end: elbow, wrist), then the upper-arm
-/// and elbow angles (deg).
+/// and elbow angles (deg); with "hand" its 7 values stand before the angles.
 /// </example>
 public sealed class ArmPosture : BaseBlock
 {
     private readonly string _modelPath;
     private readonly double[] _sessionDeg;
     private readonly Vector<double> _linkUa, _linkFa;
+    private readonly Vector<double>? _hand;
     private readonly object _lock = new();
     private double _upperArm, _elbow;
     private bool _fromImu;
@@ -39,8 +41,10 @@ public sealed class ArmPosture : BaseBlock
     /// <summary>Torso (MoBL axes as columns) in the robot base frame: forward = -x, up = +z, right = +y.</summary>
     public static readonly Matrix<double> Torso = Matrix<double>.Build.DenseOfArray(ArmModel.SessionTorso);
 
-    public ArmPosture(string name, double desiredRate, string modelPath, double[] sessionDeg) : base(name, desiredRate)
+    public ArmPosture(string name, double desiredRate, string modelPath, double[] sessionDeg, double[]? hand = null)
+        : base(name, desiredRate)
     {
+        _hand = hand is null ? null : Vector<double>.Build.DenseOfArray(hand);
         _modelPath = modelPath;
         _sessionDeg = sessionDeg;
         var body = new BodyModel(modelPath);
@@ -60,20 +64,27 @@ public sealed class ArmPosture : BaseBlock
         var deg = BlockParams.Nums(BlockParams.Get(p, "posture", "90;90"));
         if (deg.Length != 2)
             throw new ArgumentException("[ArmPosture] posture needs upper arm;elbow in deg");
-        return new ArmPosture(m.Name ?? "ArmPosture", m.DesiredRate ?? 0, m.Params[0]?.ToString() ?? "", deg);
+        var hand = BlockParams.Nums(BlockParams.Get(p, "hand", ""));
+        if (hand.Length != 0 && hand.Length != 3)
+            throw new ArgumentException("[ArmPosture] hand needs x;y;z in m");
+        return new ArmPosture(m.Name ?? "ArmPosture", m.DesiredRate ?? 0, m.Params[0]?.ToString() ?? "", deg,
+            hand.Length == 3 ? hand : null);
     }
 
     protected override string JsonTypeName => "ArmPosture";
 
     protected override IReadOnlyList<object>? GetJsonParams() =>
-        new List<object> { _modelPath, "posture:" + string.Join(";", _sessionDeg.Select(BlockParams.Text)) };
+        new List<object> { _modelPath, "posture:" + string.Join(";", _sessionDeg.Select(BlockParams.Text)) }
+            .Concat(_hand is null ? Array.Empty<object>() : new object[] { "hand:" + string.Join(";", _hand.Select(BlockParams.Text)) })
+            .ToList();
 
     /// <summary>Rotation about z by a (rad).</summary>
     private static Matrix<double> RotZ(double a) => Matrix<double>.Build.DenseOfArray(new[,]
         { { Math.Cos(a), -Math.Sin(a), 0 }, { Math.Sin(a), Math.Cos(a), 0 }, { 0, 0, 1 } });
 
     /// <summary>BodyRig-format posture for upper-arm angle t and elbow angle e (rad).</summary>
-    public static Vector<double> Compute(double t, double e, Vector<double> linkUa, Vector<double> linkFa)
+    public static Vector<double> Compute(double t, double e, Vector<double> linkUa, Vector<double> linkFa,
+        Vector<double>? hand = null)
     {
         var rUa = Torso * RotZ(t);
         var rFa = Torso * RotZ(t + e);
@@ -81,6 +92,7 @@ public sealed class ArmPosture : BaseBlock
         var wrist = elbow + rFa * linkFa;
         return Vector<double>.Build.DenseOfEnumerable(
             Quaternion(rUa).Concat(elbow).Concat(Quaternion(rFa)).Concat(wrist)
+                .Concat(hand is null ? Array.Empty<double>() : Quaternion(rFa).Concat(wrist + rFa * hand))
                 .Concat(new[] { t * 180 / Math.PI, e * 180 / Math.PI }));
     }
 
@@ -138,7 +150,7 @@ public sealed class ArmPosture : BaseBlock
                     return;
                 _lastSession = DateTime.UtcNow;
             }
-            output = Compute(_upperArm, _elbow, _linkUa, _linkFa);
+            output = Compute(_upperArm, _elbow, _linkUa, _linkFa, _hand);
         }
         Publish(output);
     }

@@ -71,7 +71,12 @@ IMUs -> ArmPosture -----------------> MuscleGeometry ---------------> JointStiff
 | `JointStiffness.cs` | `JointStiffness` | k and J_mus | K_joint (6 x 6, GH x y z, EL x y z) |
 | `ArmJacobian.cs` | `ArmJacobian` | BodyRig; `hand` offset | hand point and J_arm (6 x 6), rank 5 |
 | `RobotToJoint.cs` | `RobotToJoint` | J_arm; hand stiffness file (kt, kr or k6), 36-value input, or each PerturbationCalibration trial (kt and kr, empty handle skipped) | [trial, code, K_q (6 x 6)] |
+| `HandStiffness.cs` | `HandStiffness` | v, K_joint (9 x 9) and J_arm (6 x 9) of the chain with a wrist, calibration trials; `passive`, `support`, `grip`, `hold` | hand stiffness as the robot measures it, [Kt, Kr, kxx, kyy, kzz, krx, kry, krz]; prints predicted and measured after each trial |
 | `BodyModel.cs`, `BlockParams.cs` | | body model file reader, Params and matrix helpers | |
+
+With a wrist (since 12-22): `ArmPosture` with `hand:x;y;z` adds the hand as a third segment, `MuscleStiffness` takes one
+`scale` per pair, and `projection/body_model_mobl_arms_wrist.json` (`projection/make_wrist_model.py`) has the hand segment, the
+joint WR and all forearm flexors.
 
 The body model file (`body_model/1`) is written by `projection/make_body_model.py` from MoBL-ARMS
 (`MoBL_ARMS_module2_4_allmuscles.osim`): `projection/body_model_mobl_arms.json` has the biceps pair (BIClong,
@@ -204,6 +209,8 @@ All run without the robot. On the development laptop the C# projects are built w
   weight, robot 15 % softer than it reports: the fit must find the true operator. `loadcell-wrong`: mounting
   configured wrong: REDO with the true frame.
 - `test/replay/`: `MosaicPipelineRunner` runs a pipeline JSON without the GUI and presses card buttons at given times.
+- `test/hand_stiffness/`: `dotnet run -- <reference.json> <session_calibration.json> <body_model_mobl_arms_wrist.json>`: the wrist
+  chain with the parameters of the session file against the Python model (`make_reference.py`), and the trial line.
 - `test/projection/`: `dotnet run -- <body_model.json>`: the projection chain blocks with a stand-in for BaseBlock
   (`MosaicStub.cs`): WaveSpeed values, MuscleStiffness, MuscleGeometry against the finite-difference length change of
   every muscle path (J = -dl/dtheta), JointStiffness, ArmJacobian against the hand motion per joint rotation (rank 5),

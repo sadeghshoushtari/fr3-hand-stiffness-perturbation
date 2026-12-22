@@ -149,7 +149,7 @@ check_mosaic() {
   local factory=$MOSAIC/MOSAIC/Components/Factory/BlockFactory.cs
   # our blocks, registered in this PC's MOSAIC (local edit, never pushed): added after MOSAIC's CrossCorrelation entry
   local ours=(PerturbationCalibration StiffnessProjection Gsv8Serial VibratorSwitch
-    WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture ImuJoin) b todo=() forced=false
+    WaveSpeed MuscleStiffness MuscleGeometry JointStiffness ArmJacobian RobotToJoint ArmPosture ImuJoin HandStiffness) b todo=() forced=false
   for b in "${ours[@]}"; do grep -q "$b\.ConfigureInput(" "$factory" 2>/dev/null || todo+=("$b"); done
   if [ ${#todo[@]} -eq 0 ]; then
     ok "MOSAIC: our ${#ours[@]} blocks registered in BlockFactory.cs"
@@ -445,7 +445,9 @@ CALIBRATION   (panes: MOSAIC below, robot right; click a pane to type in it)
  2. robot pane: hands off the handle, press Enter (home move); wait for "Ready".
  3. MOSAIC Vibrator card: select on, Start capture (MOSAIC pane: vibrator ON ... "ok on"); or on + Enter here.
  4. Trials in this order: empty, relaxed, medium, max (Effort card: select, Start capture; about 43 s each; rest a
-    minute). Elbow on the support, upper arm forward, forearm up, hand holds the handle without pressing.
+    minute). Elbow free (the Prediction block has support:0), back against the chair, hand holds the handle without
+    pressing. Delays card: tense until the biceps (first line) is at +9 or lower. After each trial the MOSAIC pane
+    prints "[Prediction] trial n: predicted ... | measured ...".
  5. After max: CHECK / VERDICT in the MOSAIC pane. GOOD: validation trials relaxed, medium, max -> VALIDATION.
  6. q + Enter here ends the session (robot program, vibrator, MOSAIC; logs and results into the session folder).
  Here: on / off = vibrator, q = end, s = status, Enter = this list.
@@ -524,7 +526,7 @@ start_session() {
   touch "$DIR/.start"
   echo "$KIND $DIR" >"$CURRENT"
   cp -p "$MODELS/stiffness_projection.json" "$DIR/model/before.json" 2>/dev/null
-  mkdir -p "$MODELS" && cp "$CAL/projection/body_model_mobl_arms.json" "$MODELS/"  # projection chain (session_calibration.json)
+  mkdir -p "$MODELS" && cp "$CAL"/projection/body_model_mobl_arms{,_wrist}.json "$MODELS/"  # projection chain (session_calibration.json)
   {
     echo "# $KIND session $stamp"
     echo

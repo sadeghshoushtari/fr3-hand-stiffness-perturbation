@@ -25,11 +25,12 @@ namespace MOSAIC.Models.Elastography;
 public sealed class MuscleStiffness : BaseBlock
 {
     private readonly string _modelPath;
-    private readonly double _rho, _scale;
+    private readonly double _rho;
+    private readonly double[] _scale;     // one for all pairs, or one per sensor pair
     private readonly int[] _pair;
     private readonly double[] _gain;  // scale * rho * PCSA / l_opt per muscle, m
 
-    public MuscleStiffness(string name, double desiredRate, string modelPath, double rho, double scale)
+    public MuscleStiffness(string name, double desiredRate, string modelPath, double rho, params double[] scale)
         : base(name, desiredRate)
     {
         _modelPath = modelPath;
@@ -37,7 +38,9 @@ public sealed class MuscleStiffness : BaseBlock
         _scale = scale;
         var body = new BodyModel(modelPath);
         _pair = body.Muscles.Select(m => m.Pair).ToArray();
-        _gain = body.Muscles.Select(m => Gain(m, rho, scale)).ToArray();
+        if (scale.Length != 1 && scale.Length != body.Pairs.Length)
+            throw new ArgumentException($"[{name}] scale needs one value or one per pair ({string.Join(", ", body.Pairs)})");
+        _gain = body.Muscles.Select(m => Gain(m, rho, scale[scale.Length == 1 ? 0 : m.Pair])).ToArray();
         Console.WriteLine($"[{name}] {body.Muscles.Length} muscles from {modelPath}: "
                           + string.Join(", ", body.Muscles.Select(m => $"{m.Name} ({body.Pairs[m.Pair]})")));
     }
@@ -51,13 +54,13 @@ public sealed class MuscleStiffness : BaseBlock
             throw new ArgumentException($"[MuscleStiffness] '{m.Name}' requires Params[0] = body model file.");
         var p = BlockParams.Parse(m.Params.Skip(1));
         return new MuscleStiffness(m.Name ?? "MuscleStiffness", m.DesiredRate ?? 0, m.Params[0]?.ToString() ?? "",
-            BlockParams.Num(BlockParams.Get(p, "rho", "1060")), BlockParams.Num(BlockParams.Get(p, "scale", "3")));
+            BlockParams.Num(BlockParams.Get(p, "rho", "1060")), BlockParams.Nums(BlockParams.Get(p, "scale", "3")));
     }
 
     protected override string JsonTypeName => "MuscleStiffness";
 
     protected override IReadOnlyList<object>? GetJsonParams() =>
-        new List<object> { _modelPath, "rho:" + BlockParams.Text(_rho), "scale:" + BlockParams.Text(_scale) };
+        new List<object> { _modelPath, "rho:" + BlockParams.Text(_rho), "scale:" + string.Join(";", _scale.Select(BlockParams.Text)) };
 
     protected override void OnReceive(object sender, object data)
     {
