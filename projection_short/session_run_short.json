@@ -1,0 +1,78 @@
+{
+  "Board": {
+    "Type": "UDPClient",
+    "Params": [4210, "uint16"],
+    "DesiredRate": 50,
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
+  },
+  "BicepsDelay": {
+    "Type": "CrossCorrelation",
+    "Inputs": ["Board"],
+    "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:1:0"],
+    "DesiredRate": 50
+  },
+  "ForearmDelay": {
+    "Type": "CrossCorrelation",
+    "Inputs": ["Board"],
+    "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:3:2"],
+    "DesiredRate": 50
+  },
+  "Sensors": {
+    "Type": "Joiner",
+    "Inputs": ["BicepsDelay", "ForearmDelay"],
+    "Params": ["timerBlockName:BicepsDelay"]
+  },
+  "Vibrator": {
+    "Type": "Trigger",
+    "Params": ["on:1", "off:0"]
+  },
+  "VibratorSwitch": {
+    "Type": "VibratorSwitch",
+    "Inputs": ["Vibrator"],
+    "Params": ["192.168.0.50", "50601"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
+  },
+  "IMU3Reading": {
+    "Type": "UDPClient",
+    "Params": [11003, "float"],
+    "DesiredRate": 100
+  },
+  "UpperArmQuat": {
+    "Type": "Projector",
+    "Inputs": ["IMU3Reading"],
+    "Params": ["0;1;2;3"]
+  },
+  "IMU42Reading": {
+    "Type": "UDPClient",
+    "Params": [11042, "float"],
+    "DesiredRate": 100
+  },
+  "ForearmQuat": {
+    "Type": "Projector",
+    "Inputs": ["IMU42Reading"],
+    "Params": ["0;1;2;3"]
+  },
+  "IMU": {
+    "Type": "ImuJoin",
+    "Inputs": ["UpperArmQuat", "ForearmQuat"],
+    "Params": ["timer:UpperArmQuat", "timeout_s:0.25"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
+  },
+  "Projection": {
+    "Type": "ProjectionModel",
+    "Inputs": ["Sensors", "IMU"],
+    "Params": ["/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/body_model_mobl_arms_wrist.json", "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/projection_session.json"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
+  },
+  "Commands": {
+    "Type": "Projector",
+    "Inputs": ["Projection"],
+    "Params": ["8;9"]
+  },
+  "ToSlave": {
+    "Type": "UDPClient",
+    "Inputs": ["Commands"],
+    "Params": [50511, "double", "127.0.0.1", 4500],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/run/"
+  }
+}

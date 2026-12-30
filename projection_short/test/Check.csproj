@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Old = folder with the blocks of fr3-hand-stiffness-perturbation/mosaic/blocks -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Old Condition="'$(Old)' == ''">old</Old>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <Compile Include="Program.cs;MosaicStub.cs;../ProjectionModel.cs" />
+    <Compile Include="$(Old)/ArmModel.cs;$(Old)/BlockParams.cs;$(Old)/BodyModel.cs;$(Old)/WaveSpeed.cs;$(Old)/MuscleStiffness.cs;$(Old)/MuscleGeometry.cs;$(Old)/JointStiffness.cs;$(Old)/ArmJacobian.cs;$(Old)/ArmPosture.cs;$(Old)/HandStiffness.cs" />
+  </ItemGroup>
+</Project>

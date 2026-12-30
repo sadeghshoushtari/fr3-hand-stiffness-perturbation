@@ -1,0 +1,94 @@
+{
+  "Board": {
+    "Type": "UDPClient",
+    "Params": [4210, "uint16"],
+    "DesiredRate": 50,
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  },
+  "BicepsDelay": {
+    "Type": "CrossCorrelation",
+    "Inputs": ["Board"],
+    "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:1:0"],
+    "DesiredRate": 50
+  },
+  "ForearmDelay": {
+    "Type": "CrossCorrelation",
+    "Inputs": ["Board"],
+    "Params": ["Lags:-36:36", 1000, 1, 4, "LowPass:3", "HighPass:70", "MovMedian:5", "Channels:3:2"],
+    "DesiredRate": 50
+  },
+  "Sensors": {
+    "Type": "Joiner",
+    "Inputs": ["BicepsDelay", "ForearmDelay"],
+    "Params": ["timerBlockName:BicepsDelay"]
+  },
+  "Vibrator": {
+    "Type": "Trigger",
+    "Params": ["on:1", "off:0"]
+  },
+  "VibratorSwitch": {
+    "Type": "VibratorSwitch",
+    "Inputs": ["Vibrator"],
+    "Params": ["192.168.0.50", "50601"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  },
+  "IMU3Reading": {
+    "Type": "UDPClient",
+    "Params": [11003, "float"],
+    "DesiredRate": 100
+  },
+  "UpperArmQuat": {
+    "Type": "Projector",
+    "Inputs": ["IMU3Reading"],
+    "Params": ["0;1;2;3"]
+  },
+  "IMU42Reading": {
+    "Type": "UDPClient",
+    "Params": [11042, "float"],
+    "DesiredRate": 100
+  },
+  "ForearmQuat": {
+    "Type": "Projector",
+    "Inputs": ["IMU42Reading"],
+    "Params": ["0;1;2;3"]
+  },
+  "IMU": {
+    "Type": "ImuJoin",
+    "Inputs": ["UpperArmQuat", "ForearmQuat"],
+    "Params": ["timer:UpperArmQuat", "timeout_s:0.25"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  },
+  "LoadCell": {
+    "Type": "Gsv8Serial",
+    "Params": ["/dev/serial/by-id/usb-ME-Messsysteme_GmbH_GSV-8_Communication_21456055-if00"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  },
+  "Effort": {
+    "Type": "Trigger",
+    "Params": ["empty:-1", "relaxed:0", "medium:0.5", "max:1"]
+  },
+  "Robot": {
+    "Type": "UDPClient",
+    "Inputs": ["Effort"],
+    "Params": [50910, "double", "127.0.0.1", 50900],
+    "DesiredRate": 100,
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  },
+  "Calibration": {
+    "Type": "PerturbationCalibration",
+    "Inputs": ["Sensors", "Robot", "LoadCell", "IMU", "Effort"],
+    "Params": ["/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/stiffness_projection.json", "force:loadcell;+1", "loadcell_frame:179;-3;164", "loadcell_origin:0;0;0.07", "posture:imu;90;90", "arm:0.30;0.25;0.07", "axes:xyz", "handle_offset:0;0;-0.12", "model:none", "esp32:Sensors", "input:lag", "sample_rate_hz:3180", "features:0;3"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  },
+  "Delays": {
+    "Type": "Projector",
+    "Inputs": ["Sensors"],
+    "Params": ["0;3"]
+  },
+  "Projection": {
+    "Type": "ProjectionModel",
+    "Inputs": ["Sensors", "IMU", "Calibration"],
+    "Params": ["/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/body_model_mobl_arms_wrist.json", "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_models/projection_session.json"],
+    "Path": "/home/f_airob/Mohammadsadegh_Shoushtaridehshal_Master_Thesis/mosaic_logs/calibration/"
+  }
+}
