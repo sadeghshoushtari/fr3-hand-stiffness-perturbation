@@ -71,7 +71,7 @@ IMUs -> ArmPosture -----------------> MuscleGeometry ---------------> JointStiff
 | `JointStiffness.cs` | `JointStiffness` | k and J_mus | K_joint (6 x 6, GH x y z, EL x y z) |
 | `ArmJacobian.cs` | `ArmJacobian` | BodyRig; `hand` offset | hand point and J_arm (6 x 6), rank 5 |
 | `RobotToJoint.cs` | `RobotToJoint` | J_arm; hand stiffness file (kt, kr or k6), 36-value input, or each PerturbationCalibration trial (kt and kr, empty handle skipped) | [trial, code, K_q (6 x 6)] |
-| `HandStiffness.cs` | `HandStiffness` | v, K_joint (9 x 9) and J_arm (6 x 9) of the chain with a wrist, calibration trials; `passive`, `support`, `grip`, `hold` | hand stiffness as the robot measures it, [Kt, Kr, kxx, kyy, kzz, krx, kry, krz]; prints predicted and measured after each trial |
+| `HandStiffness.cs` | `HandStiffness` | v, K_joint (9 x 9) and J_arm (6 x 9) of the chain with a wrist, calibration trials; `passive`, `support`, `grip`, `hold`, `lever` (flange down to the fist, m: the robot turns and measures the flange, so the stiffness at the fist is taken there first), `scale` (number or `auto`: one number per session from the first empty, relaxed, medium, max) | hand stiffness as the robot measures it, [Kt, Kr, kxx, kyy, kzz, krx, kry, krz]; prints predicted and measured after each trial |
 | `BodyModel.cs`, `BlockParams.cs` | | body model file reader, Params and matrix helpers | |
 
 With a wrist (since 12-22): `ArmPosture` with `hand:x;y;z` adds the hand as a third segment, `MuscleStiffness` takes one

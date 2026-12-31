@@ -8,7 +8,9 @@ using MOSAIC.Components.Basics;
 using MOSAIC.Models.Elastography;
 
 // Wrist chain (WristPosture .. Prediction) with the Params of session_calibration.json against the Python model.
-//   dotnet run -- <reference.json> <session_calibration.json> <body_model_mobl_arms_wrist.json>
+//   dotnet run -- <reference.json> <session_calibration.json> <body_model_mobl_arms_wrist.json> [replay folder]
+// replay folder (a recorded calibration session): imu.csv (t, 8 quaternion values), speed.csv (t, 2), calibration.csv (the
+// Calibration block's log); prints what the Prediction block would have printed in that session.
 internal sealed class Source : BaseBlock
 {
     public Source(string name) : base(name) { }
@@ -28,7 +30,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         var session = JsonDocument.Parse(File.ReadAllText(args[1])).RootElement;
-        JsonModel Model(string name, double? support = null) => new()
+        JsonModel Model(string name, double? support) => new()
         {
             Name = name,
             Params = session.GetProperty(name).GetProperty("Params").EnumerateArray().Select(e => e.GetString()!)
@@ -37,15 +39,15 @@ internal static class Program
                 .Cast<object>().ToList(),
         };
         var sp = (IServiceProvider)null!;
-        var posture = ArmPosture.ConfigureInput(sp, Model("WristPosture"));
-        var muscles = MuscleStiffness.ConfigureInput(sp, Model("WristMuscles"));
-        var geometry = MuscleGeometry.ConfigureInput(sp, Model("WristGeometry"));
-        var joints = JointStiffness.ConfigureInput(sp, Model("WristJoints"));
-        var arm = ArmJacobian.ConfigureInput(sp, Model("WristArm"));
+        var posture = ArmPosture.ConfigureInput(sp, Model("WristPosture", null));
+        var muscles = MuscleStiffness.ConfigureInput(sp, Model("WristMuscles", null));
+        var geometry = MuscleGeometry.ConfigureInput(sp, Model("WristGeometry", null));
+        var joints = JointStiffness.ConfigureInput(sp, Model("WristJoints", null));
+        var arm = ArmJacobian.ConfigureInput(sp, Model("WristArm", null));
         var body = new BodyModel(args[2]);
         Vector<double> V(params double[] v) => Vector<double>.Build.DenseOfArray(v);
         Vector<double> Link(string s) => V(body.Links[s]);
-        var hand = V(BlockParams.Nums(BlockParams.Get(BlockParams.Parse(Model("WristPosture").Params!), "hand", "")));
+        var hand = V(BlockParams.Nums(BlockParams.Get(BlockParams.Parse(Model("WristPosture", null).Params!), "hand", "")));
         var speed = new Source("Speed");
         var trial = new Source("Calibration");
 
@@ -79,7 +81,7 @@ internal static class Program
         Check("Prediction = Python model, all cases", worst < 2e-3, $"(largest relative difference {worst:E1})");
 
         // trial line: empty handle subtracted, a republished trial is ignored
-        var one = HandStiffness.ConfigureInput(sp, Model("Prediction"));
+        var one = HandStiffness.ConfigureInput(sp, Model("Prediction", null));
         one.Receive(speed, V(5, 5));
         Check("nothing before joints and arm arrived", one.Last is null);
         one.Receive(joints, joints.Last!);
@@ -97,9 +99,134 @@ internal static class Program
         Console.WriteLine("  " + lines[0].Trim());
         Check("trial line: once, empty handle subtracted", lines.Length == 1 && lines[0].Contains("trial 2 (effort 50 %)")
             && lines[0].Contains("measured Kt 200 N/m, Kr 6.0 Nm/rad"));
+        ScaleTest(speed, trial, joints, arm, Model("Prediction", null), (Vector<double>)joints.Last!, (Vector<double>)arm.Last!);
         var again = HandStiffness.ConfigureInput(sp, new JsonModel { Name = "Prediction", Params = one.JsonParams });
         Check("Params survive saving", again.JsonParams!.SequenceEqual(one.JsonParams!));
+        if (args.Length > 3)
+            Replay(args[3], Model);
         Console.WriteLine(_fails == 0 ? "ALL PASS" : $"{_fails} FAILED");
         return _fails;
+    }
+
+    private static string Capture(Action run)
+    {
+        var (log, console) = (new StringWriter(), Console.Out);
+        Console.SetOut(log);
+        try { run(); } finally { Console.SetOut(console); }
+        return log.ToString();
+    }
+
+    /// <summary>scale:auto on artificial trials made with a known scale; republished trials; trials after the set; bad sets.</summary>
+    private static void ScaleTest(Source speed, Source trial, BaseBlock joints, BaseBlock arm, JsonModel model, Vector<double> kj, Vector<double> ja)
+    {
+        var p = BlockParams.Parse(model.Params!);
+        double[] N(string k) => BlockParams.Nums(BlockParams.Get(p, k, ""));
+        var (kEmpty, krEmpty) = (7.0, 0.3);
+        // the joint stiffness of the sensors at v = 5 m/s is kj; it grows with v^2
+        Vector<double> At(double v) => kj * (v * v / 25);
+        Vector<double> Record(int number, double code, double v, double scale, double factor = 1)
+        {
+            var (kt, kr) = v == 0 ? (Matrix<double>.Build.Dense(3, 3), Matrix<double>.Build.Dense(3, 3))
+                : HandStiffness.Compute(BlockParams.Mat(At(v), 9), BlockParams.Mat(ja.SubVector(3, 54), 9), v, N("passive"), 0, N("grip"), N("hold"), scale, N("lever")[0]);
+            var o = Vector<double>.Build.Dense(15);
+            (o[0], o[1], o[2]) = (number, code, 18);
+            for (int i = 0; i < 3; i++) (o[3 + i], o[9 + i]) = (factor * kt[i, i] + kEmpty, factor * kr[i, i] + krEmpty);
+            return o;
+        }
+        (HandStiffness Block, Action<double> Hold) New()
+        {
+            var block = HandStiffness.ConfigureInput(null!, model);
+            var now = DateTime.UtcNow;
+            block.Now = () => now;
+            return (block, v =>
+            {
+                now += TimeSpan.FromSeconds(60);
+                block.Receive(joints, At(v));
+                block.Receive(arm, ja);
+                for (int i = 0; i < 400; i++) { now += TimeSpan.FromSeconds(0.1); block.Receive(speed, Vector<double>.Build.DenseOfArray(new[] { 5, v })); }
+            });
+        }
+        var speeds = new[] { 3.4, 10.6, 12.7 };
+        var codes = new[] { 0, 0.5, 1 };
+        foreach (double truth in new[] { 0.4, 1.0, 2.5 })
+        {
+            var (b, hold) = New();
+            var text = Capture(() =>
+            {
+                b.Receive(trial, Record(1, -1, 0, 1));
+                for (int i = 0; i < 3; i++) { hold(speeds[i]); b.Receive(trial, Record(2 + i, codes[i], speeds[i], truth)); }
+                hold(8); b.Receive(trial, Record(5, 0.3, 8, truth));
+            });
+            var lines = text.Trim().Split('\n');
+            double got = double.Parse(lines.Single(l => l.Contains("SCALE")).Split("session ")[1].Split(',')[0], System.Globalization.CultureInfo.InvariantCulture);
+            Check($"scale {truth} recovered from relaxed, medium, max", Math.Abs(got / truth - 1) < 0.015, $"(found {got}) {lines[^1].Trim()}");
+            Check("  next trial predicted with it", lines[^1].Contains("factor Kt 1.0") && lines[^1].Contains("Kr 1.0"));
+        }
+        {
+            // measured values corrected (load cell mounting) before max: the scale uses the corrected ones; no second scale later
+            var (b, hold) = New();
+            var text = Capture(() =>
+            {
+                b.Receive(trial, Record(1, -1, 0, 1));
+                for (int i = 0; i < 2; i++) { hold(speeds[i]); b.Receive(trial, Record(2 + i, codes[i], speeds[i], 2.5, 0.5)); }
+                hold(speeds[2]);
+                b.Receive(trial, Record(1, -1, 0, 1));
+                for (int i = 0; i < 3; i++) b.Receive(trial, Record(2 + i, codes[i], speeds[i], 2.5));
+                for (int i = 0; i < 3; i++) { hold(speeds[i]); b.Receive(trial, Record(5 + i, codes[i], speeds[i], 1)); }
+            });
+            var scale = text.Split('\n').Where(l => l.Contains("SCALE")).ToList();
+            Check("corrected trials used, scale set once", scale.Count == 1 && Math.Abs(double.Parse(scale[0].Split("session ")[1].Split(',')[0], System.Globalization.CultureInfo.InvariantCulture) / 2.5 - 1) < 0.015, scale.FirstOrDefault()?.Trim() ?? "");
+            Check("one line per hand trial", text.Split('\n').Count(l => l.Contains("] trial ")) == 6);
+        }
+        {
+            var (b, hold) = New();
+            var text = Capture(() => { for (int i = 0; i < 3; i++) { hold(speeds[i]); b.Receive(trial, Record(1 + i, codes[i], speeds[i], 2)); } });
+            Check("no empty trial: no scale", text.Contains("no scale yet") && !text.Contains("SCALE"));
+            (b, hold) = New();
+            text = Capture(() =>
+            {
+                b.Receive(trial, Record(1, -1, 0, 1));
+                for (int i = 0; i < 3; i++) { hold(speeds[i]); b.Receive(trial, Record(2 + i, codes[i], speeds[i], 1, 0.02)); }
+            });
+            Check("scale at the limit is refused", text.Contains("no usable scale") && !text.Contains("SCALE"));
+        }
+    }
+
+    private static void Replay(string folder, Func<string, double?, JsonModel> model)
+    {
+        List<double[]> Csv(string f) => File.ReadLines(Path.Combine(folder, f)).Where(l => l.Length > 0 && char.IsDigit(l[0]))
+            .Select(l => l.Split(',').Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray()).ToList();
+        var sp = (IServiceProvider)null!;
+        var posture = ArmPosture.ConfigureInput(sp, model("WristPosture", null));
+        var muscles = MuscleStiffness.ConfigureInput(sp, model("WristMuscles", null));
+        var geometry = MuscleGeometry.ConfigureInput(sp, model("WristGeometry", null));
+        var joints = JointStiffness.ConfigureInput(sp, model("WristJoints", null));
+        var arm = ArmJacobian.ConfigureInput(sp, model("WristArm", null));
+        var predict = HandStiffness.ConfigureInput(sp, model("Prediction", null));
+        var (imu, speed, trial) = (new Source("IMU"), new Source("Speed"), new Source("Calibration"));
+        var now = DateTime.UnixEpoch;
+        predict.Now = () => now;
+        foreach (var (kind, row) in Csv("imu.csv").Select(r => (0, r)).Concat(Csv("speed.csv").Select(r => (1, r))).Concat(Csv("calibration.csv").Select(r => (2, r))).OrderBy(x => x.r[0]))
+        {
+            now = DateTime.UnixEpoch.AddSeconds(row[0]);
+            var v = Vector<double>.Build.DenseOfArray(row[1..]);
+            if (kind == 0)
+            {
+                posture.Receive(imu, v);
+                if (posture.Last is null) continue;
+                geometry.Receive(posture, posture.Last);
+                arm.Receive(posture, posture.Last);
+                joints.Receive(geometry, geometry.Last!);
+                predict.Receive(arm, arm.Last!);
+            }
+            else if (kind == 1)
+            {
+                muscles.Receive(speed, v);
+                joints.Receive(muscles, muscles.Last!);
+                if (joints.Last is not null) predict.Receive(joints, joints.Last);
+                predict.Receive(speed, v);
+            }
+            else predict.Receive(trial, v);
+        }
     }
 }

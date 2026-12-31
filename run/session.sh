@@ -395,7 +395,7 @@ collect() {  # kind folder
     if [ "$kind" = calibration ] && [ -f "$dir/panes/mosaic.log" ]; then
       echo
       echo "calibration (from the MOSAIC output):"
-      sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$dir/panes/mosaic.log" | grep -E "CHECK|VERDICT|VALIDATION|fit: (a0|hand|translation command)|model written" | sed 's/^/  /'
+      sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$dir/panes/mosaic.log" | grep -E "CHECK|VERDICT|VALIDATION|fit: (a0|hand|translation command)|model written|^\[Prediction\] (trial|SCALE|no )" | sed 's/^/  /'
     fi
     echo
     echo "files:"
@@ -447,7 +447,8 @@ CALIBRATION   (panes: MOSAIC below, robot right; click a pane to type in it)
  4. Trials in this order: empty, relaxed, medium, max (Effort card: select, Start capture; about 43 s each; rest a
     minute). Elbow free (the Prediction block has support:0), back against the chair, hand holds the handle without
     pressing. Delays card: tense until the biceps (first line) is at +9 or lower. After each trial the MOSAIC pane
-    prints "[Prediction] trial n: predicted ... | measured ...".
+    prints "[Prediction] trial n: predicted ... | measured ... | factor". After the first max it prints the SCALE for this
+    session; the trials after that test the prediction with it.
  5. After max: CHECK / VERDICT in the MOSAIC pane. GOOD: validation trials relaxed, medium, max -> VALIDATION.
  6. q + Enter here ends the session (robot program, vibrator, MOSAIC; logs and results into the session folder).
  Here: on / off = vibrator, q = end, s = status, Enter = this list.
