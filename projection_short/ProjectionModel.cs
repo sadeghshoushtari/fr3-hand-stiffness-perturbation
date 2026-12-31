@@ -27,9 +27,8 @@ public sealed class ProjectionModel : BaseBlock
     private static readonly int[] DelayIndex = { 0, 3 };                     // place of the two delays in the input
     private const double SensorDistance = 0.02, SampleRate = 3180;           // m, 1/s
     private const double MinDelay = 3, MaxDelay = 36;                        // samples; shorter: not a wave, longer: cut
-    private const int ImuValues = 8, TrialValues = 15;                       // length of the other two inputs
     // Muscles and joints (fitted on the 26 trials of 21 and 22 December)
-    private const double TissueDensity = 1060, Cm2 = 1e-4;                   // rho, kg/m^3; m^2
+    private const double TissueDensity = 1060;                               // rho, kg/m^3
     private static readonly double[] MuscleFactor = { 8.3183, 28.9303 };     // c
     private static readonly double[] PassiveStiffness = { 26.6741, 1.6461, 0.5314 };  // Nm/rad: shoulder, elbow, wrist
     // Grip of the hand on the handle, along and about its axis (z): constant part + part that grows with v^2 of the forearm
@@ -42,16 +41,12 @@ public sealed class ProjectionModel : BaseBlock
     // Range of the slave: relaxed arm = min, maximum effort = max
     private const double SlaveKtMin = 500, SlaveKtMax = 1000;                // N/m
     private const double SlaveKrMin = 20, SlaveKrMax = 40;                   // Nm/rad
-    // Posture: angles of the upper arm (from hanging down, forward) and of the elbow
-    private const double DefaultAngle = Math.PI / 2;                         // rad, both, until the IMUs send
-    private const double MinGravity = 0.34;                                  // share in the bending plane, below: IMU too flat
-    private const double QuaternionTolerance = 0.1;
+    // Axes of the torso in the robot frame, the operator faces the robot
     private static readonly Mat Torso = Mat.Build.DenseOfArray(new double[,] { { -1, 0, 0 }, { 0, 0, 1 }, { 0, 1, 0 } });
     // Trials and the scale of the session
     private const double TrialSeconds = 43, TrialCycles = 18;                // of a complete trial
     private const double Empty = -1, Relaxed = 0, Max = 1;                   // effort codes; medium 0.5
-    private const double ScaleStep = 1.02, ScaleLimit = 10;                  // search from 1/10 to 10 in steps of 2 %
-    private const double Tiny = 1e-9;                                        // keeps the compliance invertible
+    private const double ScaleStep = 1.02;                                   // search from 1/10 to 10 in steps of 2 %
 
     // Body model file: names as in the file; points and links in m, in the frame of their segment
     private sealed record Point(string segment, double[] p);
@@ -67,7 +62,7 @@ public sealed class ProjectionModel : BaseBlock
     private readonly double[] _v = { double.NaN, double.NaN };               // m/s
     private readonly List<(DateTime Time, State X, double Kt, double Kr)> _recent = new();
     private readonly SortedDictionary<double, Trial> _trials = new();
-    private double _angleUpperArm = DefaultAngle, _angleElbow = DefaultAngle;
+    private double _angleUpperArm = Math.PI / 2, _angleElbow = Math.PI / 2;  // rad, from hanging down; 90 deg until the IMUs send
     private Session? _session;                                               // null: not calibrated yet, scale 1
     internal Func<DateTime> Now = () => DateTime.UtcNow;                     // the tests replay recorded sessions
 
@@ -93,8 +88,8 @@ public sealed class ProjectionModel : BaseBlock
         lock (_lock)
         {
             if (input == 0 && x.Count > DelayIndex.Max()) OnDelays(x);
-            if (input == 1 && x.Count >= ImuValues) OnImu(x);
-            if (input == 2 && x.Count >= TrialValues) OnTrial(x);
+            if (input == 1 && x.Count >= 8) OnImu(x);
+            if (input == 2 && x.Count >= 15) OnTrial(x);
         }
     }
 
@@ -125,7 +120,7 @@ public sealed class ProjectionModel : BaseBlock
         {
             var (w, x, y, z) = (q[4 * i], q[4 * i + 1], q[4 * i + 2], q[4 * i + 3]);
             double n2 = w * w + x * x + y * y + z * z, upX = 2 * (x * z - w * y) / n2, upY = 2 * (y * z + w * x) / n2;
-            if (Math.Abs(Math.Sqrt(n2) - 1) > QuaternionTolerance || Math.Sqrt(upX * upX + upY * upY) < MinGravity) return;
+            if (Math.Abs(Math.Sqrt(n2) - 1) > 0.1 || Math.Sqrt(upX * upX + upY * upY) < 0.34) return;  // not valid, or IMU too flat
             angle[i] = Math.Atan2(-upY, -upX);
         }
         (_angleUpperArm, _angleElbow) = (angle[0], Math.IEEERemainder(angle[1] - angle[0], 2 * Math.PI));
@@ -156,7 +151,7 @@ public sealed class ProjectionModel : BaseBlock
         for (int i = 0; i < k.Count; i++)
         {
             var (m, path) = (_body.muscles[i], _body.muscles[i].path);
-            double v2 = m.pair == 0 ? s.BicepsV2 : s.ForearmV2, pcsa = m.pcsa_cm2 * Cm2;
+            double v2 = m.pair == 0 ? s.BicepsV2 : s.ForearmV2, pcsa = m.pcsa_cm2 * 1e-4;
             k[i] = scale * MuscleFactor[m.pair] * TissueDensity * v2 * pcsa / m.lopt_m;
             for (int j = 0; j < 3; j++)
             {
@@ -171,7 +166,7 @@ public sealed class ProjectionModel : BaseBlock
         // Joints, then hand
         var K_passive = Mat.Build.Diagonal(9, 9, i => PassiveStiffness[i / 3]);
         var K_j = J_m.Transpose() * Mat.Build.DiagonalOfDiagonalVector(k) * J_m + K_passive;
-        var C = J * K_j.Solve(J.Transpose()) + Tiny * Mat.Build.DenseIdentity(6);
+        var C = J * K_j.Solve(J.Transpose()) + 1e-9 * Mat.Build.DenseIdentity(6);  // 1e-9: always invertible
         C[2, 2] += 1 / (GripKt + GripKtPerV2 * scale * s.ForearmV2);
         C[5, 5] += 1 / (GripKr + GripKrPerV2 * scale * s.ForearmV2);
 
@@ -222,7 +217,7 @@ public sealed class ProjectionModel : BaseBlock
             var (model, robot) = (Stiffness(t.Mean!, scale), Measured(t));
             return Math.Pow(Math.Log(Mean(model.Kt) / robot.Kt), 2) + Math.Pow(Math.Log(Mean(model.Kr) / robot.Kr), 2);
         });
-        int n = (int)Math.Round(Math.Log(ScaleLimit) / Math.Log(ScaleStep));
+        int n = (int)Math.Round(Math.Log(10) / Math.Log(ScaleStep));
         int best = Enumerable.Range(-n, 2 * n + 1).MinBy(i => Error(Math.Pow(ScaleStep, i)));
         double scale = Math.Pow(ScaleStep, best);
         var relaxed = Stiffness(used.Last(t => t.Effort == Relaxed).Mean!, scale);
